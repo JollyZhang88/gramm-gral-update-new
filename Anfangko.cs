@@ -121,6 +121,7 @@ namespace GRAL_2001
 
                 double sumanz = 0;
                 Program.ParticleSource[nteil] = 0; // marker if particle is not used
+                Program.ResetParticleTurbulenceState(nteil);
 
                 int caseswitch = Consts.SourceTypePoint; // Point Sources
 /*

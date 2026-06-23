@@ -66,8 +66,11 @@ namespace GRAL_2001
                 V0int = U0int;
             }
 
-            //enhancing horizontal diffusion for point sources (Hurley, 2005)
-            if (Program.SourceType[nteil] == Consts.SourceTypePoint)
+            //enhancing horizontal diffusion for source plumes (Hurley, 2005)
+            if (nteil > 0 &&
+                MathF.Abs(sigmauHurley) > 0f &&
+                (Program.SourceType[nteil] == Consts.SourceTypePoint ||
+                 Program.SourceType[nteil] == Consts.SourceTypeVolume))
             {
                 //U0int += (float)Math.Sqrt(Program.Pow2(sigmauhurly));
                 //V0int += (float)Math.Sqrt(Program.Pow2(sigmauhurly));

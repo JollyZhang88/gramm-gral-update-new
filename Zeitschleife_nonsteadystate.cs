@@ -133,15 +133,7 @@ namespace GRAL_2001
 
             int SG_nteil = SG;
 
-            int sgDense = SG_nteil;
-            if (Program.DenseStatesTransientBySG == null || Program.DenseStatesTransientBySG.Length == 0)
-            {
-                Program.DenseStatesTransientBySG = new Program.DenseGasState[1];
-            }
-            if (sgDense < 0) sgDense = 0;
-            if (sgDense >= Program.DenseStatesTransientBySG.Length) sgDense = Program.DenseStatesTransientBySG.Length - 1;
-
-            ref Program.DenseGasState state = ref Program.DenseStatesTransientBySG[sgDense];
+            Program.DenseGasState state = Program.CreateInitialDenseGasState();
 
 /*
             Program.DenseGasState state = default;
@@ -659,12 +651,27 @@ namespace GRAL_2001
                 float randSpread01 = (u_rg + 1) * RNG_Const;//20260304
                 if (Program.GasBuoyancyMode != 0)
                 {
+                    float rhoAirLocal = Zeitschleife.DenseRhoAir();
+                    Zeitschleife.DenseColumnAccumulate(FFCellX, FFCellY, MathF.Max(0f, PartHeightAboveTerrain), state.rhoBulk, rhoAirLocal);
+                    Zeitschleife.DenseColumnSample(FFCellX, FFCellY, rhoAirLocal, out float hLocal, out float rhoLocal, out float bLocal, out int cLocal);
+
+                    state.HbulkLocal = hLocal;
+                    state.RhoBulkLocal = rhoLocal;
+                    state.BbulkLocal = bLocal;
+                    state.ColumnCount = cLocal;
+                    state.dbgColHbulk = hLocal;
+                    state.dbgColRhoBulk = rhoLocal;
+                    state.dbgColBbulk = bLocal;
+                    state.dbgColCount = cLocal;
+
                     Zeitschleife.ApplyDenseLightBuoyancy(ref UXint, ref UYint, ref UZint,
                                                        ref state,
                                                        idt, windge,
                                                        PartHeightAboveTerrain,
                                                        //FFCellX, FFCellY,
-                                                       randSpread01);
+                                                       randSpread01,
+                                                       timestep_number,
+                                                       -1);
                 }
 
                 //update coordinates
@@ -674,6 +681,7 @@ namespace GRAL_2001
                 if (Program.GasBuoyancyMode == 1)
                 {
                     Zeitschleife.DenseHorzRandomStep(ref state, UXint, UYint, idt, ref m_z, ref m_w, out denseRandX, out denseRandY);
+                    Zeitschleife.DenseDiagWriteParticle(timestep_number, -1, ref state, PartHeightAboveTerrain, UXint, UYint, UZint);
                 }
 
                 xcoord_nteil += idt * UXint + corx + denseRandX;
@@ -786,7 +794,14 @@ namespace GRAL_2001
                                 {
                                     PartHeightAboveBuilding = PartHeightAboveTerrain;
                                 }
-                                velzold = -velzold;
+                                if (Program.GasBuoyancyMode == 1)
+                                {
+                                    Zeitschleife.ApplyDenseBottomReflection(ref velzold, ref state);
+                                }
+                                else
+                                {
+                                    velzold = -velzold;
+                                }
 
                                 // compute deposition according to VDI 3945 for this particle- add deposition to Depo_conz[][][]
                                 if (Deposition_type > Consts.DepoOff && depo_reflection_counter >= 0)
@@ -1022,7 +1037,14 @@ namespace GRAL_2001
                 if (PartHeightAboveTerrain <= 0)
                 {
                     zcoord_nteil = AHint - PartHeightAboveTerrain + 0.01F;
-                    velzold = -velzold;
+                    if (Program.GasBuoyancyMode == 1)
+                    {
+                        Zeitschleife.ApplyDenseBottomReflection(ref velzold, ref state);
+                    }
+                    else
+                    {
+                        velzold = -velzold;
+                    }
                     PartHeightAboveTerrain = zcoord_nteil - AHint;
                     PartHeightAboveBuilding = PartHeightAboveTerrain;
 

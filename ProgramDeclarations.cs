@@ -594,6 +594,14 @@ namespace GRAL_2001
         ///</summary>
         public static float StdDeviationV = 1;
         ///<summary>
+        ///Averaging time used to derive StdDeviationV for PGT meteorology
+        ///</summary>
+        public static float PgtStdDeviationAveragingTimeSecondsUsed = 0;
+        ///<summary>
+        ///Description of the source used to derive the PGT StdDeviationV averaging time
+        ///</summary>
+        public static string PgtStdDeviationAveragingSource = "not configured";
+        ///<summary>
         ///Factor to decrease the standard deviation of the vertical wind fluctuations in dependency on the averaging time
         ///</summary>
         public static float StdDeviationW = 1;
@@ -929,6 +937,12 @@ namespace GRAL_2001
         public static float[]  VS_DZ = new float[1];   // Box: size z
         public static float[]  VS_R  = new float[1];   // Cylinder/Sphere radius
         public static float[]  VS_H  = new float[1];   // Cylinder height
+        public static float[]  VS_D  = new float[1];   // Equivalent plume diameter
+        public static float[]  VS_V  = new float[1];   // Optional exit velocity for plume rise
+        public static float[]  VS_T  = new float[1];   // Optional exit temperature for plume rise
+        public static float[]  VS_VDirX = new float[1];
+        public static float[]  VS_VDirY = new float[1];
+        public static float[]  VS_VDirZ = new float[1];
 
         // behavior
         public static bool[]   VS_GroundAttach = new bool[1];
@@ -999,6 +1013,16 @@ namespace GRAL_2001
         ///</summary>
         public static double[] ParticleMass = new double[1];
         ///<summary>
+        ///Persistent turbulent velocity state for continuous neutral transient particles
+        ///</summary>
+        public static float[] ParticleVelX = new float[1];
+        public static float[] ParticleVelY = new float[1];
+        public static float[] ParticleVelZ = new float[1];
+        public static uint[] ParticleRngW = new uint[1];
+        public static uint[] ParticleRngZ = new uint[1];
+        public static float[] ParticleAgeSeconds = new float[1];
+        public static bool[] ParticleTurbInitialized = new bool[1];
+        ///<summary>
         ///Mean emission mass of all lagrangian particles
         ///</summary>
         public static double ParticleMassMean;
@@ -1022,6 +1046,39 @@ namespace GRAL_2001
         ///Deposition flag
         ///</summary>
         public static bool DepositionExist = false;
+
+        public static void ResetParticleTurbulenceState(int particleIndex)
+        {
+            if (ParticleTurbInitialized == null || particleIndex <= 0 || particleIndex >= ParticleTurbInitialized.Length)
+            {
+                return;
+            }
+
+            ParticleVelX[particleIndex] = 0f;
+            ParticleVelY[particleIndex] = 0f;
+            ParticleVelZ[particleIndex] = 0f;
+            ParticleRngW[particleIndex] = 0;
+            ParticleRngZ[particleIndex] = 0;
+            ParticleAgeSeconds[particleIndex] = 0f;
+            ParticleTurbInitialized[particleIndex] = false;
+        }
+
+        public static void SaveParticleTurbulenceState(int particleIndex, float velx, float vely, float velz, uint rngW, uint rngZ, float ageIncrementSeconds)
+        {
+            if (ParticleTurbInitialized == null || particleIndex <= 0 || particleIndex >= ParticleTurbInitialized.Length)
+            {
+                return;
+            }
+
+            ParticleVelX[particleIndex] = velx;
+            ParticleVelY[particleIndex] = vely;
+            ParticleVelZ[particleIndex] = velz;
+            ParticleRngW[particleIndex] = rngW;
+            ParticleRngZ[particleIndex] = rngZ;
+            ParticleAgeSeconds[particleIndex] += MathF.Max(0f, ageIncrementSeconds);
+            ParticleTurbInitialized[particleIndex] = true;
+        }
+
         ///<summary>
         ///Coriolis parameter
         ///</summary>
@@ -1438,7 +1495,39 @@ namespace GRAL_2001
         public static float DenseHorzRandomMaxStepFrac = 0.25f;
         public static float DenseMixFactor = 1.0f; // multiplier for dense-gas entrainment / density relaxation
         public static float DenseEntrainmentFactor = 0.0f; // 20260510 extra dense-stage spatial entrainment; 0 keeps legacy behavior
+        public static bool UseDensePassiveTransition = false;
+        public static float DensePassiveExcess = 0.02f;
+        public static float DensePassiveMinAge = 0.0f;
+        public static float DensePassiveMinGroundAge = 0.0f;
+        public static float DensePassiveHoldTime = 0.0f;
+        public static float DensePassiveDecayTime = 0.0f;
+        public static bool DensePassiveUseColumn = false;
+        public static float DenseMixFactorDescent = -1.0f;
+        public static float DenseMixFactorGround = -1.0f;
+        public static float DenseMixUgCoeff = 0.0f;
+        public static float DenseSpreadAlongWindFactor = 1.0f;
+        public static float DenseSpreadCrossWindFactor = 1.0f;
+        public static float DenseSpreadWindBias = 0.0f;
+        public static float DenseGroundWindSlipFactor = 0.0f;
+        public static int DenseEllipticCapMode = 0;
+        public static float DenseAlongStepCapFactor = 1.0f;
+        public static float DenseCrossStepCapFactor = 1.0f;
+        public static int DenseRandomWalkMode = 1;
+        public static float DenseKAlongCoeff = 0.04f;
+        public static float DenseKCrossFrac = 0.70f;
+        public static float DenseKSpreadCoeff = 0.02f;
+        public static float DenseRandomAlongMaxStepFrac = 0.35f;
+        public static float DenseRandomCrossMaxStepFrac = 0.25f;
+        public static bool DenseRandomUseAppliedSpreadDir = false;
+        public static bool DenseDiagEnabled = false;
+        public static int DenseDiagEveryNSteps = 10;
+        public static int DenseDiagMaxParticleId = 20;
+        public static string DenseDiagFileName = "DenseGas_Diagnostics.tsv";
         public static bool UseExplicitExitVelocityDirection = false; //20260521 1852 default off; enables point-source velocity-vector initialization and disables Hurley rise
+        public static bool UseVolumeNeutralSpread = true; // extra zero-mean virtual-source spread for neutral volume sources
+        public static float VolumeNeutralSpreadCoeff = 0.10f; // K = C * U * L for source-scale unresolved crosswind mixing
+        public static float VolumeNeutralSpreadMaxStepFrac = 0.25f; // cap extra random step by local grid size
+        public static float VolumeNeutralSpreadMinWind = 0.05f; // minimum horizontal wind for a stable crosswind direction
         //public static bool ContinuousTraj = true; // 20260113
         public static bool ContinuousTraj = true; //20260408
 
@@ -1482,6 +1571,11 @@ namespace GRAL_2001
             public bool spreadActive;
             public bool hitGroundOnce;
             public float lastRelax;
+            public float denseAge;
+            public float groundSpreadAge;
+            public float passiveCandidateAge;
+            public float passiveDecayAge;
+            public bool passiveDecayActive;
             
             // Local column bulk sampled at current particle horizontal cell//20260309
             public float HbulkLocal;
@@ -1490,6 +1584,31 @@ namespace GRAL_2001
             public int ColumnCount;
 
             // DBG-only diagnostics
+            public float dbgRhoExcess;
+            public float dbgColumnExcess;
+            public float dbgMixK;
+            public float dbgMixRelax;
+            public float dbgMixFactorUsed;
+            public float spreadDirX;
+            public float spreadDirY;
+            public float spreadAppliedDirX;
+            public float spreadAppliedDirY;
+            public float dbgSpreadAlongWindFactor;
+            public float dbgSpreadCrossWindFactor;
+            public float dbgSpreadWindBias;
+            public float dbgDenseEllipticCapMode;
+            public float dbgDenseAlongStepCapFactor;
+            public float dbgDenseCrossStepCapFactor;
+            public float dbgGroundWindSlipX;
+            public float dbgGroundWindSlipY;
+            public float dbgUgsApplied;
+            public float dbgVgsApplied;
+            public float dbgKpar;
+            public float dbgKperp;
+            public float dbgRandAlong;
+            public float dbgRandCross;
+            public float dbgDenseRandX;
+            public float dbgDenseRandY;
             public float dbgDt;
             public float dbgK;
             public float dbgTau;

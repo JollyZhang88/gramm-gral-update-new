@@ -82,7 +82,13 @@ namespace GRAL_2001
                         Mode = 0,
                         Vdep = 0f,
                         Vsed = 0f,
-                        ER_dep = 0.0
+                        ER_dep = 0.0,
+                        V = 0f,
+                        T = Program.AmbientTempK,
+                        D = (float)(2.0 * r),
+                        VDirX = 0f,
+                        VDirY = 0f,
+                        VDirZ = 1f
                     };
                     
                     // optional deposition columns
@@ -101,6 +107,52 @@ namespace GRAL_2001
                     if (text.Length > 10)
                     {
                         sd.ER_dep = Convert.ToDouble(text[10].Replace(".", Program.Decsep));
+                    }
+                    if (text.Length > 11)
+                    {
+                        sd.V = Convert.ToSingle(text[11].Replace(".", Program.Decsep));
+                    }
+                    if (text.Length > 12)
+                    {
+                        sd.T = Convert.ToSingle(text[12].Replace(".", Program.Decsep));
+                    }
+                    if (text.Length > 13)
+                    {
+                        sd.VDirX = Convert.ToSingle(text[13].Replace(".", Program.Decsep));
+                    }
+                    if (text.Length > 14)
+                    {
+                        sd.VDirY = Convert.ToSingle(text[14].Replace(".", Program.Decsep));
+                    }
+                    if (text.Length > 15)
+                    {
+                        sd.VDirZ = Convert.ToSingle(text[15].Replace(".", Program.Decsep));
+                    }
+                    if (text.Length > 16)
+                    {
+                        sd.D = Convert.ToSingle(text[16].Replace(".", Program.Decsep));
+                    }
+
+                    if (!(sd.D > 0f))
+                    {
+                        sd.D = (float)(2.0 * r);
+                    }
+                    if (!(sd.T > 0f))
+                    {
+                        sd.T = Program.AmbientTempK;
+                    }
+                    float dirNorm = MathF.Sqrt(sd.VDirX * sd.VDirX + sd.VDirY * sd.VDirY + sd.VDirZ * sd.VDirZ);
+                    if (dirNorm > 1e-6f)
+                    {
+                        sd.VDirX /= dirNorm;
+                        sd.VDirY /= dirNorm;
+                        sd.VDirZ /= dirNorm;
+                    }
+                    else
+                    {
+                        sd.VDirX = 0f;
+                        sd.VDirY = 0f;
+                        sd.VDirZ = 1f;
                     }
 
                     VQ.Add(sd);
@@ -158,6 +210,12 @@ namespace GRAL_2001
             Program.VS_DX = GC.AllocateUninitializedArray<float>(counter);
             Program.VS_DY = GC.AllocateUninitializedArray<float>(counter);
             Program.VS_DZ = GC.AllocateUninitializedArray<float>(counter);
+            Program.VS_D = GC.AllocateUninitializedArray<float>(counter);
+            Program.VS_V = GC.AllocateUninitializedArray<float>(counter);
+            Program.VS_T = GC.AllocateUninitializedArray<float>(counter);
+            Program.VS_VDirX = GC.AllocateUninitializedArray<float>(counter);
+            Program.VS_VDirY = GC.AllocateUninitializedArray<float>(counter);
+            Program.VS_VDirZ = GC.AllocateUninitializedArray<float>(counter);
 
             for (int i = 1; i < VQ.Count; i++)
             {
@@ -173,6 +231,12 @@ namespace GRAL_2001
                 Program.VS_DX[i] = 2f * Program.VS_R[i];
                 Program.VS_DY[i] = 2f * Program.VS_R[i];
                 Program.VS_DZ[i] = Program.VS_H[i];
+                Program.VS_D[i] = VQ[i].D;
+                Program.VS_V[i] = MathF.Max(0f, VQ[i].V);
+                Program.VS_T[i] = VQ[i].T;
+                Program.VS_VDirX[i] = VQ[i].VDirX;
+                Program.VS_VDirY[i] = VQ[i].VDirY;
+                Program.VS_VDirZ[i] = VQ[i].VDirZ;
 
                 Program.VS_ER[i] = VQ[i].ER;
                 Program.VS_SG[i] = (byte)VQ[i].SG;

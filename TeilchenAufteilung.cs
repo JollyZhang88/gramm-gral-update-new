@@ -230,6 +230,13 @@ namespace GRAL_2001
             Program.ParticleVsed = GC.AllocateUninitializedArray<float>(capacity + 1);         // sedimentation velocity of one lagrangian particle //20260521
             Program.ParticleVdep = GC.AllocateUninitializedArray<float>(capacity + 1);         // deposition velocity of one lagrangian particle //20260521
             Program.ParticleMode = GC.AllocateUninitializedArray<byte>(capacity + 1); //20260521
+            Program.ParticleVelX = new float[capacity + 1];
+            Program.ParticleVelY = new float[capacity + 1];
+            Program.ParticleVelZ = new float[capacity + 1];
+            Program.ParticleRngW = new uint[capacity + 1];
+            Program.ParticleRngZ = new uint[capacity + 1];
+            Program.ParticleAgeSeconds = new float[capacity + 1];
+            Program.ParticleTurbInitialized = new bool[capacity + 1];
 
             Console.WriteLine();
 

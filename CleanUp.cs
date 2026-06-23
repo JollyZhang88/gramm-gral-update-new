@@ -183,6 +183,13 @@ namespace GRAL_2001
             YCoord = null;
             ZCoord = null;
             ParticleMass = null;
+            ParticleVelX = null;
+            ParticleVelY = null;
+            ParticleVelZ = null;
+            ParticleRngW = null;
+            ParticleRngZ = null;
+            ParticleAgeSeconds = null;
+            ParticleTurbInitialized = null;
             ParticleVsed = null;
             ParticleVdep = null;
             ParticleMode = null;

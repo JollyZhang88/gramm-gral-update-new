@@ -133,10 +133,40 @@ namespace GRAL_2001
                 Ug = 0f,
                 spreadActive = false,
                 hitGroundOnce = false,
+                denseAge = 0f,
+                groundSpreadAge = 0f,
+                passiveCandidateAge = 0f,
+                passiveDecayAge = 0f,
+                passiveDecayActive = false,
                 HbulkLocal = 0f,
                 RhoBulkLocal = 0f,
                 BbulkLocal = 0f,
                 ColumnCount = 0,
+                dbgRhoExcess = 0f,
+                dbgColumnExcess = 0f,
+                dbgMixK = 0f,
+                dbgMixRelax = 0f,
+                dbgMixFactorUsed = 0f,
+                spreadDirX = 0f,
+                spreadDirY = 0f,
+                spreadAppliedDirX = 0f,
+                spreadAppliedDirY = 0f,
+                dbgSpreadAlongWindFactor = 0f,
+                dbgSpreadCrossWindFactor = 0f,
+                dbgSpreadWindBias = 0f,
+                dbgDenseEllipticCapMode = 0f,
+                dbgDenseAlongStepCapFactor = 0f,
+                dbgDenseCrossStepCapFactor = 0f,
+                dbgGroundWindSlipX = 0f,
+                dbgGroundWindSlipY = 0f,
+                dbgUgsApplied = 0f,
+                dbgVgsApplied = 0f,
+                dbgKpar = 0f,
+                dbgKperp = 0f,
+                dbgRandAlong = 0f,
+                dbgRandCross = 0f,
+                dbgDenseRandX = 0f,
+                dbgDenseRandY = 0f,
                 dbgColHbulk = 0f,
                 dbgColRhoBulk = 0f,
                 dbgColBbulk = 0f
@@ -255,9 +285,53 @@ namespace GRAL_2001
                     $"GasTempK={GasTempK}",
                     $"GasDensityRatio0={GasDensityRatio0}",
                     $"GasMolWeight={GasMolWeight}",
+                    $"InitialCloudDepth={_initCloudDepth}",
+                    $"InitialCloudRadius={_initCloudRadius}",
+                    $"DenseVertCoeff={DenseVertCoeff}",
+                    $"UseDenseHorzRandomWalk={UseDenseHorzRandomWalk}",
+                    $"DenseHorzCoeff={DenseHorzCoeff}",
+                    $"DenseHorzRandomMaxStepFrac={DenseHorzRandomMaxStepFrac}",
                     $"DenseMixFactor={DenseMixFactor}",
                     $"DenseEntrainmentFactor={DenseEntrainmentFactor}",
-                    $"UseExplicitExitVelocityDirection={UseExplicitExitVelocityDirection}" //20260521 1852 log Trial 8 explicit point-source velocity switch
+                    $"DenseEpsNeutral={DenseEpsNeutral}",
+                    $"DenseGroundEps={DenseGroundEps}",
+                    $"DenseSpreadFactor={DenseSpreadFactor}",
+                    $"DenseUgMax={DenseUgMax}",
+                    $"DenseReflA={DenseReflA}",
+                    $"DenseReflB={DenseReflB}",
+                    $"UseDensePassiveTransition={UseDensePassiveTransition}",
+                    $"DensePassiveExcess={DensePassiveExcess}",
+                    $"DensePassiveMinAge={DensePassiveMinAge}",
+                    $"DensePassiveMinGroundAge={DensePassiveMinGroundAge}",
+                    $"DensePassiveHoldTime={DensePassiveHoldTime}",
+                    $"DensePassiveDecayTime={DensePassiveDecayTime}",
+                    $"DensePassiveUseColumn={DensePassiveUseColumn}",
+                    $"DenseMixFactorDescent={DenseMixFactorDescent}",
+                    $"DenseMixFactorGround={DenseMixFactorGround}",
+                    $"DenseMixUgCoeff={DenseMixUgCoeff}",
+                    $"DenseSpreadAlongWindFactor={DenseSpreadAlongWindFactor}",
+                    $"DenseSpreadCrossWindFactor={DenseSpreadCrossWindFactor}",
+                    $"DenseSpreadWindBias={DenseSpreadWindBias}",
+                    $"DenseGroundWindSlipFactor={DenseGroundWindSlipFactor}",
+                    $"DenseEllipticCapMode={DenseEllipticCapMode}",
+                    $"DenseAlongStepCapFactor={DenseAlongStepCapFactor}",
+                    $"DenseCrossStepCapFactor={DenseCrossStepCapFactor}",
+                    $"DenseRandomWalkMode={DenseRandomWalkMode}",
+                    $"DenseKAlongCoeff={DenseKAlongCoeff}",
+                    $"DenseKCrossFrac={DenseKCrossFrac}",
+                    $"DenseKSpreadCoeff={DenseKSpreadCoeff}",
+                    $"DenseRandomAlongMaxStepFrac={DenseRandomAlongMaxStepFrac}",
+                    $"DenseRandomCrossMaxStepFrac={DenseRandomCrossMaxStepFrac}",
+                    $"DenseRandomUseAppliedSpreadDir={DenseRandomUseAppliedSpreadDir}",
+                    $"DenseDiagEnabled={DenseDiagEnabled}",
+                    $"DenseDiagEveryNSteps={DenseDiagEveryNSteps}",
+                    $"DenseDiagMaxParticleId={DenseDiagMaxParticleId}",
+                    $"DenseDiagFileName={DenseDiagFileName}",
+                    $"UseExplicitExitVelocityDirection={UseExplicitExitVelocityDirection}", //20260521 1852 log Trial 8 explicit point-source velocity switch
+                    $"UseVolumeNeutralSpread={UseVolumeNeutralSpread}",
+                    $"VolumeNeutralSpreadCoeff={VolumeNeutralSpreadCoeff}",
+                    $"VolumeNeutralSpreadMaxStepFrac={VolumeNeutralSpreadMaxStepFrac}",
+                    $"VolumeNeutralSpreadMinWind={VolumeNeutralSpreadMinWind}"
                 });
             }
             catch { /* no-op */ }
@@ -267,6 +341,7 @@ namespace GRAL_2001
             Console.WriteLine($"GasBuoyancyMode={GasBuoyancyMode}, UseMicroSpray={UseDenseGasMicroSpray}");
             Console.WriteLine($"GasDensityRatio0={GasDensityRatio0}, DenseVertCoeff={DenseVertCoeff}, DenseMixFactor={DenseMixFactor}, DenseEntrainmentFactor={DenseEntrainmentFactor}");
             Console.WriteLine($"UseExplicitExitVelocityDirection={UseExplicitExitVelocityDirection}"); //20260521 1852 expose explicit point-source velocity switch at startup
+            Console.WriteLine($"UseVolumeNeutralSpread={UseVolumeNeutralSpread}, VolumeNeutralSpreadCoeff={VolumeNeutralSpreadCoeff}, VolumeNeutralSpreadMaxStepFrac={VolumeNeutralSpreadMaxStepFrac}");
 
             //Create large arrays
             CreateLargeArrays();
@@ -338,11 +413,7 @@ namespace GRAL_2001
             //reading receptors from file Receptor.dat
             ReaderClass.ReadReceptors();
 
-            //the horizontal standard deviations of wind component fluctuations are dependent on the averaging time (dispersion time)
-            if ((IStatistics == Consts.MeteoPgtAll))
-            {
-                StdDeviationV = (float)Math.Pow(TAUS / 3600, 0.2);
-            }
+            // PGT StdDeviationV is configured after transient meteorology is loaded.
 
             //for applications in flat terrain, the roughness length is homogenous as defined in the file in.dat
             if (Topo != Consts.TerrainAvailable)
@@ -535,6 +606,8 @@ namespace GRAL_2001
             {
                 WetDeposition = false;
             }
+
+            ConfigurePgtStdDeviationV();
 
             TransientReleaseEnabled = (ISTATIONAER == Consts.TransientMode) &&
                                       ContinuousTraj &&
@@ -1109,6 +1182,60 @@ namespace GRAL_2001
             return ((long)i * ny + j) * nz + k;
         }
 
+        private static float ResolvePgtStdDeviationAveragingTimeSeconds(out string averagingSource)
+        {
+            if (GasBuoyancyMode == 0 &&
+                ISTATIONAER == Consts.TransientMode &&
+                MeteoTimeSer != null &&
+                MeteoTimeSer.Count > 0)
+            {
+                averagingSource = "TAUS * MeteoTimeSer.Count";
+                return MathF.Max(1f, TAUS * MeteoTimeSer.Count);
+            }
+
+            averagingSource = "legacy TAUS";
+            return MathF.Max(1f, TAUS);
+        }
+
+        private static void ConfigurePgtStdDeviationV()
+        {
+            if (IStatistics != Consts.MeteoPgtAll) return;
+
+            float averagingTimeSeconds = ResolvePgtStdDeviationAveragingTimeSeconds(out string averagingSource);
+            StdDeviationV = (float)Math.Pow(averagingTimeSeconds / 3600f, 0.2);
+            PgtStdDeviationAveragingTimeSecondsUsed = averagingTimeSeconds;
+            PgtStdDeviationAveragingSource = averagingSource;
+
+            string averagingTimeText = averagingTimeSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            string stdDeviationText = StdDeviationV.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            string infoTime = $"PGT StdDeviationV averaging time [s]: {averagingTimeText}";
+            string infoFactor = $"PGT StdDeviationV factor: {stdDeviationText}";
+            string infoSource = $"PGT StdDeviationV averaging source: {averagingSource}";
+
+            Console.WriteLine(infoTime);
+            Console.WriteLine(infoFactor);
+            Console.WriteLine(infoSource);
+            ProgramWriters.LogfileGralCoreWrite(infoTime);
+            ProgramWriters.LogfileGralCoreWrite(infoFactor);
+            ProgramWriters.LogfileGralCoreWrite(infoSource);
+            AppendPgtStdDeviationFingerprint(infoTime, infoFactor, infoSource);
+        }
+
+        private static void AppendPgtStdDeviationFingerprint(string infoTime, string infoFactor, string infoSource)
+        {
+            try
+            {
+                string fp = System.IO.Path.Combine(Environment.CurrentDirectory, "gral_build_fingerprint.txt");
+                System.IO.File.AppendAllLines(fp, new[]
+                {
+                    infoTime,
+                    infoFactor,
+                    infoSource
+                });
+            }
+            catch { /* no-op */ }
+        }
+
         internal static void AccumulateIntraStepSnapshotFromConz5d(
             int reflexion_flag, float zcoord_nteil, float AHint, double masse, double Area_cart, float idtRaw,
             double xsi, double eta, int SG_nteil, double localStepEndSeconds)
@@ -1300,6 +1427,34 @@ namespace GRAL_2001
         private static void ReadDenseLightConfig(string cfgPath)
         {
             if (!File.Exists(cfgPath)) return;
+
+            static bool TryParseDenseBool(string text, out bool value)
+            {
+                if (text.Equals("true", StringComparison.OrdinalIgnoreCase) || text.Equals("1", StringComparison.OrdinalIgnoreCase))
+                {
+                    value = true;
+                    return true;
+                }
+                if (text.Equals("false", StringComparison.OrdinalIgnoreCase) || text.Equals("0", StringComparison.OrdinalIgnoreCase))
+                {
+                    value = false;
+                    return true;
+                }
+
+                value = false;
+                return false;
+            }
+
+            static bool TryParseDenseFloat(string text, out float value)
+            {
+                return float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value);
+            }
+
+            static bool TryParseDenseInt(string text, out int value)
+            {
+                return int.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value);
+            }
+
             foreach (var raw in File.ReadAllLines(cfgPath))
             {
                 var line = raw.Trim();
@@ -1314,51 +1469,107 @@ namespace GRAL_2001
 
                 // bools
                 if (key.Equals("UseDenseGasMicroSpray", StringComparison.OrdinalIgnoreCase))
-                    Program.UseDenseGasMicroSpray = val.Equals("true", StringComparison.OrdinalIgnoreCase);
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.UseDenseGasMicroSpray = parsed;
+                }
                 else if (key.Equals("UseDenseHorzRandomWalk", StringComparison.OrdinalIgnoreCase))
-                    Program.UseDenseHorzRandomWalk = val.Equals("true", StringComparison.OrdinalIgnoreCase);
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.UseDenseHorzRandomWalk = parsed;
+                }
                 else if (key.Equals("UseExplicitExitVelocityDirection", StringComparison.OrdinalIgnoreCase)) //20260521 1852 optional Trial 8 point-source velocity-vector switch
-                    Program.UseExplicitExitVelocityDirection = val.Equals("true", StringComparison.OrdinalIgnoreCase) || val.Equals("1", StringComparison.OrdinalIgnoreCase);
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.UseExplicitExitVelocityDirection = parsed;
+                }
+                else if (key.Equals("UseVolumeNeutralSpread", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.UseVolumeNeutralSpread = parsed;
+                }
+                else if (key.Equals("UseDensePassiveTransition", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.UseDensePassiveTransition = parsed;
+                }
+                else if (key.Equals("DensePassiveUseColumn", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.DensePassiveUseColumn = parsed;
+                }
+                else if (key.Equals("DenseDiagEnabled", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.DenseDiagEnabled = parsed;
+                }
+                else if (key.Equals("DenseRandomUseAppliedSpreadDir", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.DenseRandomUseAppliedSpreadDir = parsed;
+                }
 
                 // ints
                 else if (key.Equals("GasBuoyancyMode", StringComparison.OrdinalIgnoreCase))
-                    int.TryParse(val, out Program.GasBuoyancyMode);
+                {
+                    if (TryParseDenseInt(val, out var parsed)) Program.GasBuoyancyMode = parsed;
+                }
+                else if (key.Equals("DenseEllipticCapMode", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseInt(val, out var parsed)) Program.DenseEllipticCapMode = Math.Clamp(parsed, 0, 1);
+                }
+                else if (key.Equals("DenseRandomWalkMode", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseInt(val, out var parsed)) Program.DenseRandomWalkMode = parsed;
+                }
+                else if (key.Equals("DenseDiagEveryNSteps", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseInt(val, out var parsed)) Program.DenseDiagEveryNSteps = Math.Max(1, parsed);
+                }
+                else if (key.Equals("DenseDiagMaxParticleId", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseInt(val, out var parsed)) Program.DenseDiagMaxParticleId = parsed;
+                }
 
                 // floats (Culture-invariant)
                 else if (key.Equals("GasMolWeight", StringComparison.OrdinalIgnoreCase))
-                    float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Program.GasMolWeight);
+                    TryParseDenseFloat(val, out Program.GasMolWeight);
                 else if (key.Equals("GasTempK", StringComparison.OrdinalIgnoreCase))
-                    float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Program.GasTempK);
+                    TryParseDenseFloat(val, out Program.GasTempK);
                 else if (key.Equals("AmbientTempK", StringComparison.OrdinalIgnoreCase))
-                    float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Program.AmbientTempK);
+                    TryParseDenseFloat(val, out Program.AmbientTempK);
                 else if (key.Equals("GasDensityRatio0", StringComparison.OrdinalIgnoreCase))
-                    float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Program.GasDensityRatio0);
+                    TryParseDenseFloat(val, out Program.GasDensityRatio0);
                 else if (key.Equals("InitialCloudDepth", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d))
+                    if (TryParseDenseFloat(val, out var d))
                     {
                         _initCloudDepth = MathF.Max(0.1f, d);
                     }
                 }
                 else if (key.Equals("InitialCloudRadius", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var r))
+                    if (TryParseDenseFloat(val, out var r))
                     {
                         _initCloudRadius = MathF.Max(0.1f, r);
                     }
                 }
                 else if (key.Equals("DenseVertCoeff", StringComparison.OrdinalIgnoreCase))
-                    float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Program.DenseVertCoeff);
+                    TryParseDenseFloat(val, out Program.DenseVertCoeff);
                 //20260304
                 else if (key.Equals("DenseHorzCoeff", StringComparison.OrdinalIgnoreCase))
-                    float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Program.DenseHorzCoeff);
+                    TryParseDenseFloat(val, out Program.DenseHorzCoeff);
                 else if (key.Equals("DenseHorzRandomMaxStepFrac", StringComparison.OrdinalIgnoreCase))
-                    float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Program.DenseHorzRandomMaxStepFrac);
+                    TryParseDenseFloat(val, out Program.DenseHorzRandomMaxStepFrac);
+                else if (key.Equals("VolumeNeutralSpreadCoeff", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseFloat(val, out var parsed)) Program.VolumeNeutralSpreadCoeff = MathF.Max(0f, parsed);
+                }
+                else if (key.Equals("VolumeNeutralSpreadMaxStepFrac", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseFloat(val, out var parsed)) Program.VolumeNeutralSpreadMaxStepFrac = MathF.Max(0f, parsed);
+                }
+                else if (key.Equals("VolumeNeutralSpreadMinWind", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseFloat(val, out var parsed)) Program.VolumeNeutralSpreadMinWind = MathF.Max(0f, parsed);
+                }
                 else if (key.Equals("DenseEpsNeutral", StringComparison.OrdinalIgnoreCase))
-                    float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Program.DenseEpsNeutral);
+                    TryParseDenseFloat(val, out Program.DenseEpsNeutral);
                 else if (key.Equals("DenseMixFactor", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var mix))
+                    if (TryParseDenseFloat(val, out var mix))
                     {
                         Program.DenseMixFactor = MathF.Max(0.0f, mix);
                     }
@@ -1366,23 +1577,65 @@ namespace GRAL_2001
                 // 20260510 dense-stage spatial entrainment multiplier
                 else if (key.Equals("DenseEntrainmentFactor", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var entrainment))
+                    if (TryParseDenseFloat(val, out var entrainment))
                     {
                         Program.DenseEntrainmentFactor = MathF.Max(0.0f, entrainment);
                     }
                 }
                 else if (key.Equals("DenseGroundEps", StringComparison.OrdinalIgnoreCase))
-                    float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Program.DenseGroundEps);
+                    TryParseDenseFloat(val, out Program.DenseGroundEps);
                 else if (key.Equals("DenseSpreadFactor", StringComparison.OrdinalIgnoreCase))
-                    float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Program.DenseSpreadFactor);
+                    TryParseDenseFloat(val, out Program.DenseSpreadFactor);
                 else if (key.Equals("DenseUgMax", StringComparison.OrdinalIgnoreCase))
-                    float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Program.DenseUgMax);
+                    TryParseDenseFloat(val, out Program.DenseUgMax);
                 else if (key.Equals("DenseReflA", StringComparison.OrdinalIgnoreCase))
-                    float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Program.DenseReflA);
+                    TryParseDenseFloat(val, out Program.DenseReflA);
                 else if (key.Equals("DenseReflB", StringComparison.OrdinalIgnoreCase))
-                    float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out Program.DenseReflB);
+                    TryParseDenseFloat(val, out Program.DenseReflB);
                 else if (key.Equals("DenseColumnSmooth3x3", StringComparison.OrdinalIgnoreCase))
-                    Program.DenseColumnSmooth3x3 = val.Equals("true", StringComparison.OrdinalIgnoreCase);
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.DenseColumnSmooth3x3 = parsed;
+                }
+                else if (key.Equals("DensePassiveExcess", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DensePassiveExcess);
+                else if (key.Equals("DensePassiveMinAge", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DensePassiveMinAge);
+                else if (key.Equals("DensePassiveMinGroundAge", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DensePassiveMinGroundAge);
+                else if (key.Equals("DensePassiveHoldTime", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DensePassiveHoldTime);
+                else if (key.Equals("DensePassiveDecayTime", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DensePassiveDecayTime);
+                else if (key.Equals("DenseMixFactorDescent", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseMixFactorDescent);
+                else if (key.Equals("DenseMixFactorGround", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseMixFactorGround);
+                else if (key.Equals("DenseMixUgCoeff", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseMixUgCoeff);
+                else if (key.Equals("DenseSpreadAlongWindFactor", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseSpreadAlongWindFactor);
+                else if (key.Equals("DenseSpreadCrossWindFactor", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseSpreadCrossWindFactor);
+                else if (key.Equals("DenseSpreadWindBias", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseSpreadWindBias);
+                else if (key.Equals("DenseGroundWindSlipFactor", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseGroundWindSlipFactor);
+                else if (key.Equals("DenseAlongStepCapFactor", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseAlongStepCapFactor);
+                else if (key.Equals("DenseCrossStepCapFactor", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseCrossStepCapFactor);
+                else if (key.Equals("DenseKAlongCoeff", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseKAlongCoeff);
+                else if (key.Equals("DenseKCrossFrac", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseKCrossFrac);
+                else if (key.Equals("DenseKSpreadCoeff", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseKSpreadCoeff);
+                else if (key.Equals("DenseRandomAlongMaxStepFrac", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseRandomAlongMaxStepFrac);
+                else if (key.Equals("DenseRandomCrossMaxStepFrac", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseRandomCrossMaxStepFrac);
+                else if (key.Equals("DenseDiagFileName", StringComparison.OrdinalIgnoreCase))
+                    Program.DenseDiagFileName = val;
             }
         }
         private static void InitializeDenseColumnFields()
@@ -1440,13 +1693,19 @@ namespace GRAL_2001
             int imax = Math.Min(NTEILMAX, DenseStates.Length - 1);
             int nNeutral = 0;
             int nDenseActive = 0;
+            int nDescent = 0;
+            int nGround = 0;
             int nAlive = 0;
+            int nColumn = 0;
 
             float rhoAir = 1.2041f * (273.15f / MathF.Max(200f, AmbientTempK));
 
-            double sumRhoBulk = 0.0;   // dense-active 粒子的平均 bulk 密度
-            double sumDeltaAbs = 0.0;  // (rhoBulk - rhoAir) 的平均绝对差
-            double sumDeltaRel = 0.0;  // (rhoBulk/rhoAir - 1) 的平均相对差
+            double sumRhoDense = 0.0;
+            double sumRhoNeutral = 0.0;
+            double sumRhoAll = 0.0;
+            double sumRhoColumn = 0.0;
+            double sumDeltaAbsDense = 0.0;
+            double sumDeltaRelDense = 0.0;
 
             for (int ip = 1; ip <= imax; ip++)
             {
@@ -1454,33 +1713,53 @@ namespace GRAL_2001
                 if (ParticleSource[ip] == 0 || ParticleMass[ip] <= 0) continue;
 
                 nAlive++;
-                if (DenseStates[ip].phase == DensePhase.Neutral) nNeutral++;
-                else nDenseActive++;
-            
-            // 优先用局地柱平均（若有），否则回退到粒子态 rhoBulk
-            float rho = (DenseStates[ip].RhoBulkLocal > 0f) ? DenseStates[ip].RhoBulkLocal : DenseStates[ip].rhoBulk;
-            if (rho <= 0f) rho = rhoAir;
 
-            float dAbs = rho - rhoAir;
-            float dRel = dAbs / MathF.Max(1e-6f, rhoAir);
+                Program.DenseGasState st = DenseStates[ip];
+                float rhoParticle = (st.rhoBulk > 0f) ? st.rhoBulk : rhoAir;
+                sumRhoAll += rhoParticle;
 
-            sumRhoBulk += rho;
-            sumDeltaAbs += dAbs;
-            sumDeltaRel += dRel;
+                if (st.RhoBulkLocal > 0f)
+                {
+                    sumRhoColumn += st.RhoBulkLocal;
+                    nColumn++;
+                }
+
+                if (st.phase == DensePhase.Neutral)
+                {
+                    nNeutral++;
+                    sumRhoNeutral += rhoParticle;
+                    continue;
+                }
+
+                nDenseActive++;
+                if (st.phase == DensePhase.Descent) nDescent++;
+                if (st.phase == DensePhase.GroundSpread) nGround++;
+
+                float dAbs = rhoParticle - rhoAir;
+                float dRel = dAbs / MathF.Max(1e-6f, rhoAir);
+
+                sumRhoDense += rhoParticle;
+                sumDeltaAbsDense += dAbs;
+                sumDeltaRelDense += dRel;
             }
             float ratioNeutralTotal = (float)nNeutral / Math.Max(1, NTEILMAX);
             float ratioNeutralAlive = (float)nNeutral / Math.Max(1, nAlive);
-            float avgRhoBulk = (nDenseActive > 0) ? (float)(sumRhoBulk / nDenseActive) : 0f;
-            float avgDeltaAbs = (nDenseActive > 0) ? (float)(sumDeltaAbs / nDenseActive) : 0f;
-            float avgDeltaRel = (nDenseActive > 0) ? (float)(sumDeltaRel / nDenseActive) : 0f;
+            float avgRhoBulk = (nDenseActive > 0) ? (float)(sumRhoDense / nDenseActive) : 0f;
+            float avgDeltaAbs = (nDenseActive > 0) ? (float)(sumDeltaAbsDense / nDenseActive) : 0f;
+            float avgDeltaRel = (nDenseActive > 0) ? (float)(sumDeltaRelDense / nDenseActive) : 0f;
             float avgRelDensity = (rhoAir > 0f) ? avgRhoBulk / rhoAir : 0f;
+            float rhoNeutralMean = (nNeutral > 0) ? (float)(sumRhoNeutral / nNeutral) : 0f;
+            float rhoAllMean = (nAlive > 0) ? (float)(sumRhoAll / nAlive) : 0f;
+            float rhoColumnMean = (nColumn > 0) ? (float)(sumRhoColumn / nColumn) : 0f;
 
             Console.WriteLine(
                 $"[DENSE_STAT] IWET={iwet} " +
                 $"Nneutral={nNeutral} Ndense-active={nDenseActive} Alive={nAlive} " +
                 $"Neutral/Total={ratioNeutralTotal:P2} Neutral/Alive={ratioNeutralAlive:P2}" +
                 $"rhoAir={rhoAir:F4} rhoBulkAvg={avgRhoBulk:F4} " +
-                $"relRhoAvg={avgRelDensity:F4} dRhoAbsAvg={avgDeltaAbs:F4} dRhoRelAvg={avgDeltaRel:E3}");
+                $"relRhoAvg={avgRelDensity:F4} dRhoAbsAvg={avgDeltaAbs:F4} dRhoRelAvg={avgDeltaRel:E3} " +
+                $"nDescent={nDescent} nGround={nGround} rhoDenseMean={avgRhoBulk:F4} " +
+                $"rhoNeutralMean={rhoNeutralMean:F4} rhoAllMean={rhoAllMean:F4} rhoColumnMean={rhoColumnMean:F4}");
         }
 
         private static float _initCloudDepth = 1.0f;
