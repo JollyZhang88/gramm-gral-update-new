@@ -63,12 +63,12 @@ namespace GRAL_2001
                                         int minindex = -1;
                                         for (int k = 1; k < Program.NKK_Transient; k++)
                                         {
-                                            if (Program.Conz4d[i][j][k][IQ] >= Program.TransConcThreshold && (minindex == -1))
+                                            if (Program.TransientMemoryConcentrationIsActive(Program.Conz4d[i][j][k][IQ], false) && (minindex == -1)) // 20260625 disabled cutoff keeps positive tail cells
                                             {
                                                 minindex = k;
                                                 maxindex = k;
                                             }
-                                            if (Program.Conz4d[i][j][k][IQ] >= Program.TransConcThreshold && (minindex != -1))
+                                            if (Program.TransientMemoryConcentrationIsActive(Program.Conz4d[i][j][k][IQ], false) && (minindex != -1)) // 20260625 disabled cutoff keeps positive tail cells
                                             {
                                                 maxindex = k;
                                             }

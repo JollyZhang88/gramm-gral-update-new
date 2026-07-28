@@ -1221,7 +1221,7 @@ namespace GRAL_2001
                                     {
                                         for (int IQ = 0; IQ < Program.SourceGroups.Count; IQ++)
                                         {
-                                            if (Program.Conz4d[i][j][k][IQ] >= Program.TransConcThreshold)
+                                            if (Program.TransientMemoryConcentrationIsActive(Program.Conz4d[i][j][k][IQ], true)) // 20260625 honor disabled cutoff and log filtered tail
                                             {
                                                 // start the particle driver for the cell [i,j], height k, source group IQ
                                                 ZeitschleifeNonSteadyState.Calculate(i, j, k, IQ, Program.Conz4d[i][j][k][IQ]);
@@ -1287,7 +1287,7 @@ namespace GRAL_2001
                     {
                         for (int IQ = 0; IQ < Program.SourceGroups.Count; IQ++)
                         {
-                            if (Conz4d[i][j][k][IQ] >= TransConcThreshold)
+                            if (TransientMemoryConcentrationIsActive(Conz4d[i][j][k][IQ], true)) // 20260625 honor disabled cutoff and log filtered tail
                             {
                                 ZeitschleifeNonSteadyState.Calculate(i, j, k, IQ, Conz4d[i][j][k][IQ]);
                             }

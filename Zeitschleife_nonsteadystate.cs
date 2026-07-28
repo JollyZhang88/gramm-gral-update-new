@@ -467,7 +467,7 @@ namespace GRAL_2001
                     idt = idtt;
                 }
 
-                Math.Clamp(idt, 0.1F, 4F);
+                idt = Math.Clamp(idt, 0.1F, 4F); // 20260625 clamp must be assigned
 
                 //control dispersion time of particles
                 auszeit += idt;
@@ -486,7 +486,7 @@ namespace GRAL_2001
 
                 float alpha = (0.3333F * dcurt - skew / (2 * varw) * (dskew - Program.C0z * eps) - varw * dvarw) / dummyterm;
                 //alpha needs to be bounded to keep algorithm stable
-                Math.Clamp(alpha, -0.1F, 0.1F);
+                alpha = Math.Clamp(alpha, -0.1F, 0.1F); // 20260625 clamp must be assigned
 
                 float beta = (dskew - 2 * skew * alpha - Program.C0z * eps) / (2 * varw);
 
@@ -505,7 +505,7 @@ namespace GRAL_2001
                 u_rg = (m_z << 16) + m_w;
                 zahl1 = MathF.Sqrt(-2F * MathF.Log(u1_rg)) * MathF.Sin(Pi2F * (u_rg + 1) * RNG_Const);
                 ////float zahl1 = (float)SimpleRNG.GetNormal();
-                Math.Clamp(zahl1, -2, 2);
+                zahl1 = Math.Clamp(zahl1, -2, 2); // 20260625 clamp must be assigned
                 float velz = acc * idt + MathF.Sqrt(Program.C0z * eps * idt) * zahl1 + velzold;
 
                 //******************************************************************************************************************** OETTL, 31 AUG 2016
@@ -540,11 +540,16 @@ namespace GRAL_2001
 
                 if (ObLength >= 0)
                 {
-                    Math.Clamp(velz, -3, 3);
+                    velz = Math.Clamp(velz, -3, 3); // 20260625 clamp must be assigned
                 }
                 else
                 {
-                    Math.Clamp(velz, -5, 5);
+                    velz = Math.Clamp(velz, -5, 5); // 20260625 clamp must be assigned
+                }
+
+                if (Program.GasBuoyancyMode == 1)
+                {
+                    Zeitschleife.ApplyDenseTurbulenceSuppression(ref state, ref velz); // 20260627 optional dense-only vertical turbulence suppression
                 }
 
                 zcoord_nteil += (velz + UZint) * idt;
@@ -652,7 +657,7 @@ namespace GRAL_2001
                 if (Program.GasBuoyancyMode != 0)
                 {
                     float rhoAirLocal = Zeitschleife.DenseRhoAir();
-                    Zeitschleife.DenseColumnAccumulate(FFCellX, FFCellY, MathF.Max(0f, PartHeightAboveTerrain), state.rhoBulk, rhoAirLocal);
+                    Zeitschleife.DenseColumnAccumulate(FFCellX, FFCellY, MathF.Max(0f, PartHeightAboveTerrain), state.rhoBulk, rhoAirLocal, mass_real * idt); // 20260625 mass-time weighted dense column
                     Zeitschleife.DenseColumnSample(FFCellX, FFCellY, rhoAirLocal, out float hLocal, out float rhoLocal, out float bLocal, out int cLocal);
 
                     state.HbulkLocal = hLocal;
@@ -670,8 +675,14 @@ namespace GRAL_2001
                                                        PartHeightAboveTerrain,
                                                        //FFCellX, FFCellY,
                                                        randSpread01,
+                                                       0, // 20260625 nonsteady memory particles keep legacy dense spread direction
+                                                       0,
+                                                       xcoord_nteil,
+                                                       ycoord_nteil,
                                                        timestep_number,
-                                                       -1);
+                                                       -1,
+                                                       Ustern,
+                                                       MathF.Sqrt(MathF.Max(0f, varw))); // 20260627 pass ambient turbulence scales for dense Ri/Fr diagnostics
                 }
 
                 //update coordinates

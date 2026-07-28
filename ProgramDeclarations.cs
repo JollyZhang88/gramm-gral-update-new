@@ -1013,7 +1013,7 @@ namespace GRAL_2001
         ///</summary>
         public static double[] ParticleMass = new double[1];
         ///<summary>
-        ///Persistent turbulent velocity state for continuous neutral transient particles
+        ///Persistent turbulent velocity state for continuous transient particles
         ///</summary>
         public static float[] ParticleVelX = new float[1];
         public static float[] ParticleVelY = new float[1];
@@ -1255,6 +1255,11 @@ namespace GRAL_2001
         ///Sets the lower concentration threshold below which the memory effect in transient simulations is neglected
         ///</summary>
         public static float TransConcThreshold = 0.1f;
+        public static bool TransConcThresholdEnabled = true; // 20260625 <=0 threshold disables transient memory cutoff
+        public static bool TransientCutoffConfigLogged = false; // 20260625 log cutoff disabled/enabled semantics once per run
+        public static long TransientCutoffSkippedCells = 0; // 20260625 transient memory cutoff diagnostics
+        public static double TransientCutoffSkippedConcentration = 0.0; // 20260625 transient memory cutoff diagnostics
+        public static readonly object TransientCutoffStatsLock = new object(); // 20260625 protects cutoff concentration sum
         ///<summary>
         ///if file emissions_timeseries.txt exists, these modulation factors will be used
         ///</summary>
@@ -1495,16 +1500,28 @@ namespace GRAL_2001
         public static float DenseHorzRandomMaxStepFrac = 0.25f;
         public static float DenseMixFactor = 1.0f; // multiplier for dense-gas entrainment / density relaxation
         public static float DenseEntrainmentFactor = 0.0f; // 20260510 extra dense-stage spatial entrainment; 0 keeps legacy behavior
+        public static bool UseDenseEntrainmentRelaxation = false; // 20260627 optional Ri/Fr-aware entrainment density relaxation
+        public static float DenseEntrainmentAlpha = 0.08f; // 20260627 entrainment relaxation coefficient; disabled unless UseDenseEntrainmentRelaxation=true
         public static bool UseDensePassiveTransition = false;
         public static float DensePassiveExcess = 0.02f;
+        public static float DensePassiveHardExcess = 0.005f; // 20260627 hard passive handoff excess for dynamic transition mode
         public static float DensePassiveMinAge = 0.0f;
         public static float DensePassiveMinGroundAge = 0.0f;
         public static float DensePassiveHoldTime = 0.0f;
         public static float DensePassiveDecayTime = 0.0f;
         public static bool DensePassiveUseColumn = false;
+        public static bool UseDenseDynamicTransition = false; // 20260627 require Ri/Fr weakening before dense-to-passive handoff
+        public static float DenseTransitionRiMax = 0.25f; // 20260627 candidate when bulk Richardson number is below this value
+        public static float DenseTransitionFrMin = 2.0f; // 20260627 candidate when dense Froude number is above this value
+        public static bool UseDenseTurbulenceSuppression = false; // 20260627 dense mode only; neutral mode remains unchanged
+        public static float DenseRiBeta = 5.0f; // 20260627 S_z=(1+beta Ri)^(-p)
+        public static float DenseRiPower = 1.0f; // 20260627 S_z=(1+beta Ri)^(-p)
+        public static float DenseVerticalSuppressionMin = 0.15f; // 20260627 lower bound for dense vertical turbulence response
+        public static float DenseUFloor = 0.15f; // 20260627 minimum velocity scale for Ri/Fr stability diagnostics
         public static float DenseMixFactorDescent = -1.0f;
         public static float DenseMixFactorGround = -1.0f;
-        public static float DenseMixUgCoeff = 0.0f;
+        public static float DenseMixUgCoeff = 0.001f; // 20260625 conservative ground-spread entrainment default
+        public static float DenseMaxRelaxPerStep = 0.15f; // 20260625 cap dense density relaxation per particle step
         public static float DenseSpreadAlongWindFactor = 1.0f;
         public static float DenseSpreadCrossWindFactor = 1.0f;
         public static float DenseSpreadWindBias = 0.0f;
@@ -1524,6 +1541,7 @@ namespace GRAL_2001
         public static int DenseDiagMaxParticleId = 20;
         public static string DenseDiagFileName = "DenseGas_Diagnostics.tsv";
         public static bool UseExplicitExitVelocityDirection = false; //20260521 1852 default off; enables point-source velocity-vector initialization and disables Hurley rise
+        public static bool PersistParticleTurbulenceStateAcrossTaus = true; // keeps particle turbulent velocities and RNG across transient TAUS steps
         public static bool UseVolumeNeutralSpread = true; // extra zero-mean virtual-source spread for neutral volume sources
         public static float VolumeNeutralSpreadCoeff = 0.10f; // K = C * U * L for source-scale unresolved crosswind mixing
         public static float VolumeNeutralSpreadMaxStepFrac = 0.25f; // cap extra random step by local grid size
@@ -1599,6 +1617,9 @@ namespace GRAL_2001
             public float dbgDenseEllipticCapMode;
             public float dbgDenseAlongStepCapFactor;
             public float dbgDenseCrossStepCapFactor;
+            public float dbgSpreadDirMode;
+            public float dbgSpreadSourceDistance;
+            public float dbgSpreadSourceRadius;
             public float dbgGroundWindSlipX;
             public float dbgGroundWindSlipY;
             public float dbgUgsApplied;
@@ -1623,6 +1644,19 @@ namespace GRAL_2001
             public float dbgColBbulk;
             public int dbgColCount;
             public float dbgWr;
+            public float dbgGPrime; // 20260627 dense reduced gravity diagnostic
+            public float dbgHeff; // 20260627 effective dense-cloud depth diagnostic
+            public float dbgUMix; // 20260627 velocity scale used for Ri/Fr transition diagnostics
+            public float dbgRiBulk; // 20260627 bulk Richardson number diagnostic
+            public float dbgFrDense; // 20260627 dense Froude number diagnostic
+            public float dbgVerticalSuppression; // 20260627 dense vertical turbulence multiplier
+            public float dbgUstar; // 20260627 ambient friction velocity used by dense diagnostics
+            public float dbgSigmaW; // 20260627 ambient vertical velocity scale used by dense diagnostics
+            public float dbgPassiveDynamicCandidate; // 20260627 1 when Ri/Fr dynamic transition criterion is satisfied
+            public float dbgPassiveHardCandidate; // 20260627 1 when density excess is below hard passive threshold
+            public float dbgEntrainmentUe; // 20260627 entrainment velocity scale
+            public float dbgEntrainmentTau; // 20260627 entrainment density-relaxation time scale
+            public float dbgEntrainmentRelax; // 20260627 entrainment relaxation applied during this particle step
         }
 
         public static DenseGasState[] DenseStates; // size = NTEILMAX
@@ -1631,6 +1665,7 @@ namespace GRAL_2001
         // Dense per-horizontal-column bulk fields
         public static double[][] DenseColumnSumH = Array.Empty<double[]>();
         public static double[][] DenseColumnSumRho = Array.Empty<double[]>();
+        public static double[][] DenseColumnSumWeight = Array.Empty<double[]>(); // 20260625 mass-time weighted dense column averaging
         public static int[][] DenseColumnCount = Array.Empty<int[]>();
         public static float[][] DenseColumnHbulk = Array.Empty<float[]>();
         public static float[][] DenseColumnRhoBulk = Array.Empty<float[]>();

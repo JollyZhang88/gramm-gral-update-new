@@ -157,6 +157,9 @@ namespace GRAL_2001
                 dbgDenseEllipticCapMode = 0f,
                 dbgDenseAlongStepCapFactor = 0f,
                 dbgDenseCrossStepCapFactor = 0f,
+                dbgSpreadDirMode = 0f,
+                dbgSpreadSourceDistance = 0f,
+                dbgSpreadSourceRadius = 0f,
                 dbgGroundWindSlipX = 0f,
                 dbgGroundWindSlipY = 0f,
                 dbgUgsApplied = 0f,
@@ -293,6 +296,8 @@ namespace GRAL_2001
                     $"DenseHorzRandomMaxStepFrac={DenseHorzRandomMaxStepFrac}",
                     $"DenseMixFactor={DenseMixFactor}",
                     $"DenseEntrainmentFactor={DenseEntrainmentFactor}",
+                    $"UseDenseEntrainmentRelaxation={UseDenseEntrainmentRelaxation}", // 20260627 log dense entrainment relaxation switch
+                    $"DenseEntrainmentAlpha={DenseEntrainmentAlpha}", // 20260627 log entrainment relaxation coefficient
                     $"DenseEpsNeutral={DenseEpsNeutral}",
                     $"DenseGroundEps={DenseGroundEps}",
                     $"DenseSpreadFactor={DenseSpreadFactor}",
@@ -301,14 +306,24 @@ namespace GRAL_2001
                     $"DenseReflB={DenseReflB}",
                     $"UseDensePassiveTransition={UseDensePassiveTransition}",
                     $"DensePassiveExcess={DensePassiveExcess}",
+                    $"DensePassiveHardExcess={DensePassiveHardExcess}", // 20260627 log hard passive handoff threshold
                     $"DensePassiveMinAge={DensePassiveMinAge}",
                     $"DensePassiveMinGroundAge={DensePassiveMinGroundAge}",
                     $"DensePassiveHoldTime={DensePassiveHoldTime}",
                     $"DensePassiveDecayTime={DensePassiveDecayTime}",
                     $"DensePassiveUseColumn={DensePassiveUseColumn}",
+                    $"UseDenseDynamicTransition={UseDenseDynamicTransition}", // 20260627 log Ri/Fr passive-transition switch
+                    $"DenseTransitionRiMax={DenseTransitionRiMax}",
+                    $"DenseTransitionFrMin={DenseTransitionFrMin}",
+                    $"UseDenseTurbulenceSuppression={UseDenseTurbulenceSuppression}", // 20260627 log dense vertical turbulence switch
+                    $"DenseRiBeta={DenseRiBeta}",
+                    $"DenseRiPower={DenseRiPower}",
+                    $"DenseVerticalSuppressionMin={DenseVerticalSuppressionMin}",
+                    $"DenseUFloor={DenseUFloor}",
                     $"DenseMixFactorDescent={DenseMixFactorDescent}",
                     $"DenseMixFactorGround={DenseMixFactorGround}",
                     $"DenseMixUgCoeff={DenseMixUgCoeff}",
+                    $"DenseMaxRelaxPerStep={DenseMaxRelaxPerStep}", // 20260625 log dense relaxation cap
                     $"DenseSpreadAlongWindFactor={DenseSpreadAlongWindFactor}",
                     $"DenseSpreadCrossWindFactor={DenseSpreadCrossWindFactor}",
                     $"DenseSpreadWindBias={DenseSpreadWindBias}",
@@ -328,6 +343,7 @@ namespace GRAL_2001
                     $"DenseDiagMaxParticleId={DenseDiagMaxParticleId}",
                     $"DenseDiagFileName={DenseDiagFileName}",
                     $"UseExplicitExitVelocityDirection={UseExplicitExitVelocityDirection}", //20260521 1852 log Trial 8 explicit point-source velocity switch
+                    $"PersistParticleTurbulenceStateAcrossTaus={PersistParticleTurbulenceStateAcrossTaus}",
                     $"UseVolumeNeutralSpread={UseVolumeNeutralSpread}",
                     $"VolumeNeutralSpreadCoeff={VolumeNeutralSpreadCoeff}",
                     $"VolumeNeutralSpreadMaxStepFrac={VolumeNeutralSpreadMaxStepFrac}",
@@ -341,6 +357,7 @@ namespace GRAL_2001
             Console.WriteLine($"GasBuoyancyMode={GasBuoyancyMode}, UseMicroSpray={UseDenseGasMicroSpray}");
             Console.WriteLine($"GasDensityRatio0={GasDensityRatio0}, DenseVertCoeff={DenseVertCoeff}, DenseMixFactor={DenseMixFactor}, DenseEntrainmentFactor={DenseEntrainmentFactor}");
             Console.WriteLine($"UseExplicitExitVelocityDirection={UseExplicitExitVelocityDirection}"); //20260521 1852 expose explicit point-source velocity switch at startup
+            Console.WriteLine($"PersistParticleTurbulenceStateAcrossTaus={PersistParticleTurbulenceStateAcrossTaus}");
             Console.WriteLine($"UseVolumeNeutralSpread={UseVolumeNeutralSpread}, VolumeNeutralSpreadCoeff={VolumeNeutralSpreadCoeff}, VolumeNeutralSpreadMaxStepFrac={VolumeNeutralSpreadMaxStepFrac}");
 
             //Create large arrays
@@ -991,13 +1008,21 @@ namespace GRAL_2001
 
                         //set lower concentration threshold for memory effect
                         TransConcThreshold = ReaderClass.ReadTransientThreshold();
+                        if (!TransientCutoffConfigLogged)
+                        {
+                            ResetTransientCutoffStats();
+                            LogTransientCutoffStats("config");
+                            TransientCutoffConfigLogged = true;
+                        }
                         int cellNr = NII * NJJ;
                         DispTimeSum = TAUS;
                         // start the calculation for transient particle from all cells
                         //ParallelTransientParticleDriver(0, cellNr);20260113
                         if (!Program.ContinuousTraj)//20260113
                         {
+                            ResetTransientCutoffStats(); // 20260625 track low-concentration memory cutoff per IWET
                             ParallelTransientParticleDriver(0, cellNr);
+                            LogTransientCutoffStats("memory-driver"); // 20260625 report tail mass removed by cutoff
                         }
                     } // non-steady-state particles
 
@@ -1184,8 +1209,8 @@ namespace GRAL_2001
 
         private static float ResolvePgtStdDeviationAveragingTimeSeconds(out string averagingSource)
         {
-            if (GasBuoyancyMode == 0 &&
-                ISTATIONAER == Consts.TransientMode &&
+            // 20260625 PGT background turbulence averaging is independent of dense/neutral gas mode.
+            if (ISTATIONAER == Consts.TransientMode &&
                 MeteoTimeSer != null &&
                 MeteoTimeSer.Count > 0)
             {
@@ -1234,6 +1259,62 @@ namespace GRAL_2001
                 });
             }
             catch { /* no-op */ }
+        }
+
+        // 20260625 helper for transient memory cutoff semantics and diagnostics.
+        internal static bool TransientMemoryConcentrationIsActive(float concentration, bool trackCutoff)
+        {
+            if (!(concentration > 0f) || float.IsNaN(concentration) || float.IsInfinity(concentration))
+            {
+                return false;
+            }
+
+            if (!TransConcThresholdEnabled)
+            {
+                return true;
+            }
+
+            if (concentration >= TransConcThreshold)
+            {
+                return true;
+            }
+
+            if (trackCutoff)
+            {
+                Interlocked.Increment(ref TransientCutoffSkippedCells);
+                lock (TransientCutoffStatsLock)
+                {
+                    TransientCutoffSkippedConcentration += concentration;
+                }
+            }
+
+            return false;
+        }
+
+        // 20260625 reset transient cutoff diagnostics for each memory-release pass.
+        internal static void ResetTransientCutoffStats()
+        {
+            Interlocked.Exchange(ref TransientCutoffSkippedCells, 0);
+            lock (TransientCutoffStatsLock)
+            {
+                TransientCutoffSkippedConcentration = 0.0;
+            }
+        }
+
+        // 20260625 log how much low-concentration memory was filtered.
+        internal static void LogTransientCutoffStats(string context)
+        {
+            long skippedCells = Interlocked.Read(ref TransientCutoffSkippedCells);
+            double skippedConcentration;
+            lock (TransientCutoffStatsLock)
+            {
+                skippedConcentration = TransientCutoffSkippedConcentration;
+            }
+
+            string info = FormattableString.Invariant(
+                $"[TRANSIENT_CUTOFF] IWET={IWET} context={context} enabled={TransConcThresholdEnabled} threshold={TransConcThreshold:E3} skippedCells={skippedCells} skippedConcSum={skippedConcentration:E3}");
+            Console.WriteLine(info);
+            ProgramWriters.LogfileGralCoreWrite(info);
         }
 
         internal static void AccumulateIntraStepSnapshotFromConz5d(
@@ -1484,6 +1565,10 @@ namespace GRAL_2001
                 {
                     if (TryParseDenseBool(val, out var parsed)) Program.UseVolumeNeutralSpread = parsed;
                 }
+                else if (key.Equals("PersistParticleTurbulenceStateAcrossTaus", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.PersistParticleTurbulenceStateAcrossTaus = parsed;
+                }
                 else if (key.Equals("UseDensePassiveTransition", StringComparison.OrdinalIgnoreCase))
                 {
                     if (TryParseDenseBool(val, out var parsed)) Program.UseDensePassiveTransition = parsed;
@@ -1491,6 +1576,18 @@ namespace GRAL_2001
                 else if (key.Equals("DensePassiveUseColumn", StringComparison.OrdinalIgnoreCase))
                 {
                     if (TryParseDenseBool(val, out var parsed)) Program.DensePassiveUseColumn = parsed;
+                }
+                else if (key.Equals("UseDenseDynamicTransition", StringComparison.OrdinalIgnoreCase)) // 20260627 optional Ri/Fr passive handoff
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.UseDenseDynamicTransition = parsed;
+                }
+                else if (key.Equals("UseDenseTurbulenceSuppression", StringComparison.OrdinalIgnoreCase)) // 20260627 dense-only vertical turbulence response
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.UseDenseTurbulenceSuppression = parsed;
+                }
+                else if (key.Equals("UseDenseEntrainmentRelaxation", StringComparison.OrdinalIgnoreCase)) // 20260627 optional entrainment density relaxation
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.UseDenseEntrainmentRelaxation = parsed;
                 }
                 else if (key.Equals("DenseDiagEnabled", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1582,6 +1679,10 @@ namespace GRAL_2001
                         Program.DenseEntrainmentFactor = MathF.Max(0.0f, entrainment);
                     }
                 }
+                else if (key.Equals("DenseEntrainmentAlpha", StringComparison.OrdinalIgnoreCase)) // 20260627 entrainment density relaxation coefficient
+                {
+                    if (TryParseDenseFloat(val, out var parsed)) Program.DenseEntrainmentAlpha = MathF.Max(0.0f, parsed);
+                }
                 else if (key.Equals("DenseGroundEps", StringComparison.OrdinalIgnoreCase))
                     TryParseDenseFloat(val, out Program.DenseGroundEps);
                 else if (key.Equals("DenseSpreadFactor", StringComparison.OrdinalIgnoreCase))
@@ -1598,6 +1699,8 @@ namespace GRAL_2001
                 }
                 else if (key.Equals("DensePassiveExcess", StringComparison.OrdinalIgnoreCase))
                     TryParseDenseFloat(val, out Program.DensePassiveExcess);
+                else if (key.Equals("DensePassiveHardExcess", StringComparison.OrdinalIgnoreCase)) // 20260627 hard threshold for dynamic dense-to-passive handoff
+                    TryParseDenseFloat(val, out Program.DensePassiveHardExcess);
                 else if (key.Equals("DensePassiveMinAge", StringComparison.OrdinalIgnoreCase))
                     TryParseDenseFloat(val, out Program.DensePassiveMinAge);
                 else if (key.Equals("DensePassiveMinGroundAge", StringComparison.OrdinalIgnoreCase))
@@ -1606,12 +1709,26 @@ namespace GRAL_2001
                     TryParseDenseFloat(val, out Program.DensePassiveHoldTime);
                 else if (key.Equals("DensePassiveDecayTime", StringComparison.OrdinalIgnoreCase))
                     TryParseDenseFloat(val, out Program.DensePassiveDecayTime);
+                else if (key.Equals("DenseTransitionRiMax", StringComparison.OrdinalIgnoreCase)) // 20260627 Ri limit for dynamic passive handoff
+                    TryParseDenseFloat(val, out Program.DenseTransitionRiMax);
+                else if (key.Equals("DenseTransitionFrMin", StringComparison.OrdinalIgnoreCase)) // 20260627 Fr limit for dynamic passive handoff
+                    TryParseDenseFloat(val, out Program.DenseTransitionFrMin);
+                else if (key.Equals("DenseRiBeta", StringComparison.OrdinalIgnoreCase)) // 20260627 vertical turbulence suppression beta
+                    TryParseDenseFloat(val, out Program.DenseRiBeta);
+                else if (key.Equals("DenseRiPower", StringComparison.OrdinalIgnoreCase)) // 20260627 vertical turbulence suppression exponent
+                    TryParseDenseFloat(val, out Program.DenseRiPower);
+                else if (key.Equals("DenseVerticalSuppressionMin", StringComparison.OrdinalIgnoreCase)) // 20260627 lower bound for S_z
+                    TryParseDenseFloat(val, out Program.DenseVerticalSuppressionMin);
+                else if (key.Equals("DenseUFloor", StringComparison.OrdinalIgnoreCase)) // 20260627 Ri/Fr velocity floor
+                    TryParseDenseFloat(val, out Program.DenseUFloor);
                 else if (key.Equals("DenseMixFactorDescent", StringComparison.OrdinalIgnoreCase))
                     TryParseDenseFloat(val, out Program.DenseMixFactorDescent);
                 else if (key.Equals("DenseMixFactorGround", StringComparison.OrdinalIgnoreCase))
                     TryParseDenseFloat(val, out Program.DenseMixFactorGround);
                 else if (key.Equals("DenseMixUgCoeff", StringComparison.OrdinalIgnoreCase))
                     TryParseDenseFloat(val, out Program.DenseMixUgCoeff);
+                else if (key.Equals("DenseMaxRelaxPerStep", StringComparison.OrdinalIgnoreCase)) // 20260625 configurable dense relaxation cap
+                    TryParseDenseFloat(val, out Program.DenseMaxRelaxPerStep);
                 else if (key.Equals("DenseSpreadAlongWindFactor", StringComparison.OrdinalIgnoreCase))
                     TryParseDenseFloat(val, out Program.DenseSpreadAlongWindFactor);
                 else if (key.Equals("DenseSpreadCrossWindFactor", StringComparison.OrdinalIgnoreCase))
@@ -1645,6 +1762,7 @@ namespace GRAL_2001
 
             DenseColumnSumH = new double[nx][];
             DenseColumnSumRho = new double[nx][];
+            DenseColumnSumWeight = new double[nx][]; // 20260625 mass-time weighted dense column averaging
             DenseColumnCount = new int[nx][];
             DenseColumnHbulk = new float[nx][];
             DenseColumnRhoBulk = new float[nx][];
@@ -1654,6 +1772,7 @@ namespace GRAL_2001
             {
                 DenseColumnSumH[i] = new double[ny];
                 DenseColumnSumRho[i] = new double[ny];
+                DenseColumnSumWeight[i] = new double[ny]; // 20260625 mass-time weighted dense column averaging
                 DenseColumnCount[i] = new int[ny];
                 DenseColumnHbulk[i] = new float[ny];
                 DenseColumnRhoBulk[i] = new float[ny];
@@ -1678,6 +1797,7 @@ namespace GRAL_2001
             {
                 Array.Clear(DenseColumnSumH[i], 0, DenseColumnSumH[i].Length);
                 Array.Clear(DenseColumnSumRho[i], 0, DenseColumnSumRho[i].Length);
+                Array.Clear(DenseColumnSumWeight[i], 0, DenseColumnSumWeight[i].Length); // 20260625 reset dense column weights
                 Array.Clear(DenseColumnCount[i], 0, DenseColumnCount[i].Length);
                 Array.Clear(DenseColumnHbulk[i], 0, DenseColumnHbulk[i].Length);
                 Array.Clear(DenseColumnRhoBulk[i], 0, DenseColumnRhoBulk[i].Length);

@@ -26,6 +26,7 @@ namespace GRAL_2001
         public float ReadTransientThreshold()
         {
             float trans_conc_threshold = 0;
+            Program.TransConcThresholdEnabled = false; // 20260625 <=0 disables transient memory cutoff
 
             if (File.Exists("GRAL_Trans_Conc_Threshold.txt") == true)
             {
@@ -33,14 +34,22 @@ namespace GRAL_2001
                 {
                     using (StreamReader sr = new StreamReader("GRAL_Trans_Conc_Threshold.txt"))
                     {
-                        trans_conc_threshold = Convert.ToSingle(sr.ReadLine().Replace(".", Program.Decsep));
+                            trans_conc_threshold = Convert.ToSingle(sr.ReadLine().Replace(".", Program.Decsep));
+                            Program.TransConcThresholdEnabled = trans_conc_threshold > 0f; // 20260625 positive values enable cutoff
+                        }
                     }
+                    catch
+                    { }
                 }
-                catch
-                { }
-            }
 
-            trans_conc_threshold = Math.Max(trans_conc_threshold, float.Epsilon); // threshold > 0!
+            if (Program.TransConcThresholdEnabled)
+            {
+                trans_conc_threshold = Math.Max(trans_conc_threshold, float.Epsilon); // 20260625 positive threshold remains numerically safe
+            }
+            else
+            {
+                trans_conc_threshold = 0f; // 20260625 keep all positive transient memory cells
+            }
 
             return trans_conc_threshold;
         }
