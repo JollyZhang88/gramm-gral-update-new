@@ -22,6 +22,9 @@ namespace GRAL_2001
         /// </summary>
         public static void CleanUpMemory()
         {
+            ExactTimeSnapshotManager.Abort();
+            EmissionEventScheduler.Clear();
+            Zeitschleife.ClearDenseDiagnostics(); // 20260729 release particle-local diagnostic records without writing output
             DZK = null;
             DZK_Trans = null;
             HOKART = null;
@@ -183,6 +186,9 @@ namespace GRAL_2001
             YCoord = null;
             ZCoord = null;
             ParticleMass = null;
+            ParticleReleaseTimeSeconds = null;
+            ParticleClockSeconds = null;
+            ParticleNextSampleTimeSeconds = null;
             ParticleVelX = null;
             ParticleVelY = null;
             ParticleVelZ = null;

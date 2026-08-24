@@ -1013,6 +1013,13 @@ namespace GRAL_2001
         ///</summary>
         public static double[] ParticleMass = new double[1];
         ///<summary>
+        ///Physical release time and event-clock state for ExactTime emission events [s].
+        ///These arrays are unused by the legacy particle release paths.
+        ///</summary>
+        public static double[] ParticleReleaseTimeSeconds = new double[1];
+        public static double[] ParticleClockSeconds = new double[1];
+        public static double[] ParticleNextSampleTimeSeconds = new double[1];
+        ///<summary>
         ///Persistent turbulent velocity state for continuous transient particles
         ///</summary>
         public static float[] ParticleVelX = new float[1];
@@ -1346,15 +1353,32 @@ namespace GRAL_2001
         public static double SnapshotIntervalSeconds = 1.0;
         public static double SnapshotStartSeconds = 0.0;
         public static double SnapshotEndSeconds = double.MaxValue;
+        public static bool SnapshotIncludeInitialFrame = false;
         public static string SnapshotOutputDir = "3D_Snapshots";
+        public static string SnapshotOutputFormat = "CompactSeries";
+        public static int SnapshotWriterQueueCapacity = 2;
+        public static int SnapshotAccumulatorMemoryMB = 1024;
+        public static string EmissionEventsFile = "GRAL_Emission_Events.csv";
+        /// <summary>
+        ///Hard upper bound for one particle integration step in ExactTime mode.
+        ///Legacy snapshot modes do not use this setting.
+        ///</summary>
+        public static double ExactTimeMaxIntegrationStepSeconds = 0.5;
         public static bool SnapshotWriteFinalFrame = true;
         public static bool SnapshotUseSourceGroupSum = true;
         public enum SnapshotSamplingModeKind : byte
         {
             StepEnd = 0,
-            IntraStep = 1
+            IntraStep = 1,
+            ExactTime = 2
         }
         public static SnapshotSamplingModeKind SnapshotSamplingMode = SnapshotSamplingModeKind.StepEnd;
+        /// <summary>
+        ///True when the independent emission-event clock is active.  This is deliberately
+        ///independent of Enable3DSnapshots so enabling statistics cannot alter trajectories.
+        ///</summary>
+        public static bool ExactTimeEventModeEnabled = false;
+        public static string ExactTimeConfigurationError = string.Empty;
         // time base: global sim time = (IWET - SnapshotIWETBase) * TAUS + local_time_in_step
         public static int SnapshotIWETBase = 1;
         // runtime state    20260401add
@@ -1520,8 +1544,8 @@ namespace GRAL_2001
         public static float DenseUFloor = 0.15f; // 20260627 minimum velocity scale for Ri/Fr stability diagnostics
         public static float DenseMixFactorDescent = -1.0f;
         public static float DenseMixFactorGround = -1.0f;
-        public static float DenseMixUgCoeff = 0.001f; // 20260625 conservative ground-spread entrainment default
-        public static float DenseMaxRelaxPerStep = 0.15f; // 20260625 cap dense density relaxation per particle step
+        public static float DenseMixUgCoeff = 0.0f; // 20260729 omitted config keeps the 20260625 dense baseline
+        public static float DenseMaxRelaxPerStep = 0.0f; // 20260729 optional cap; zero keeps the 20260625 dense baseline
         public static float DenseSpreadAlongWindFactor = 1.0f;
         public static float DenseSpreadCrossWindFactor = 1.0f;
         public static float DenseSpreadWindBias = 0.0f;
@@ -1541,11 +1565,24 @@ namespace GRAL_2001
         public static int DenseDiagMaxParticleId = 20;
         public static string DenseDiagFileName = "DenseGas_Diagnostics.tsv";
         public static bool UseExplicitExitVelocityDirection = false; //20260521 1852 default off; enables point-source velocity-vector initialization and disables Hurley rise
-        public static bool PersistParticleTurbulenceStateAcrossTaus = true; // keeps particle turbulent velocities and RNG across transient TAUS steps
+        public static bool PersistParticleTurbulenceStateAcrossTaus = false; // 20260729 dense-mode opt-in; neutral persistence keeps its legacy behavior
+        public static bool UseDenseVolumeSourceFootprint = false; // 20260729 opt-in radial dense spread inside a volume-source footprint
+        public static bool UseDenseVolumeSourceAdvectionScaling = false; // 20260729 opt-in radial-spread decay outside a volume-source footprint
         public static bool UseVolumeNeutralSpread = true; // extra zero-mean virtual-source spread for neutral volume sources
         public static float VolumeNeutralSpreadCoeff = 0.10f; // K = C * U * L for source-scale unresolved crosswind mixing
         public static float VolumeNeutralSpreadMaxStepFrac = 0.25f; // cap extra random step by local grid size
         public static float VolumeNeutralSpreadMinWind = 0.05f; // minimum horizontal wind for a stable crosswind direction
+
+        // 20260729 DenseDiagEnabled is intentionally excluded: diagnostics must never select a physics path.
+        public static bool Dense20260625CompatibilityMode =>
+            GasBuoyancyMode == 1 &&
+            !UseDensePassiveTransition &&
+            !UseDenseDynamicTransition &&
+            !UseDenseTurbulenceSuppression &&
+            !UseDenseEntrainmentRelaxation &&
+            !PersistParticleTurbulenceStateAcrossTaus &&
+            !UseDenseVolumeSourceFootprint &&
+            !UseDenseVolumeSourceAdvectionScaling;
         //public static bool ContinuousTraj = true; // 20260113
         public static bool ContinuousTraj = true; //20260408
 

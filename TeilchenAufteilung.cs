@@ -22,6 +22,25 @@ namespace GRAL_2001
         /// </summary>
         public static int Calculate()
         {
+            if (Program.ExactTimeEventModeEnabled)
+            {
+                try
+                {
+                    int eventCapacity = EmissionEventScheduler.ConfigureParticleCounts(out double meanParticleMass);
+                    Program.ParticleMassMean = meanParticleMass;
+                    AllocateParticleArrays(eventCapacity);
+                    Console.WriteLine();
+                    return eventCapacity;
+                }
+                catch (Exception ex)
+                {
+                    string error = "ExactTime particle allocation failed: " + ex.Message;
+                    Console.WriteLine("[ERR] " + error);
+                    ProgramWriters.LogfileProblemreportWrite(error);
+                    return -1;
+                }
+            }
+
             //total emissions (all sources)
             Program.PS_PartNumb.Initialize(); Program.PS_PartSum = 0;
             Program.LS_PartNumb.Initialize(); Program.LS_PartSum = 0;
@@ -219,7 +238,16 @@ namespace GRAL_2001
                 Program.ActiveParticleMax = 0; //20260521
             }
 
-            // Resize Arrays 
+            AllocateParticleArrays(capacity);
+
+            Console.WriteLine();
+
+            return capacity; //20260521
+        }
+
+        private static void AllocateParticleArrays(int capacity)
+        {
+            // Resize Arrays
             Program.ParticleSource = GC.AllocateUninitializedArray<Int32>(capacity + 1); //20260521
             Program.ParticleSG = GC.AllocateUninitializedArray<byte>(capacity + 1); //20260521
             Program.Xcoord = GC.AllocateUninitializedArray<double>(capacity + 1); //20260521
@@ -227,8 +255,8 @@ namespace GRAL_2001
             Program.ZCoord = GC.AllocateUninitializedArray<float>(capacity + 1); //20260521
             Program.ParticleMass = GC.AllocateUninitializedArray<double>(capacity + 1); //20260521
             Program.SourceType = GC.AllocateUninitializedArray<byte>(capacity + 1); //20260521
-            Program.ParticleVsed = GC.AllocateUninitializedArray<float>(capacity + 1);         // sedimentation velocity of one lagrangian particle //20260521
-            Program.ParticleVdep = GC.AllocateUninitializedArray<float>(capacity + 1);         // deposition velocity of one lagrangian particle //20260521
+            Program.ParticleVsed = GC.AllocateUninitializedArray<float>(capacity + 1); // sedimentation velocity
+            Program.ParticleVdep = GC.AllocateUninitializedArray<float>(capacity + 1); // deposition velocity
             Program.ParticleMode = GC.AllocateUninitializedArray<byte>(capacity + 1); //20260521
             Program.ParticleVelX = new float[capacity + 1];
             Program.ParticleVelY = new float[capacity + 1];
@@ -237,10 +265,19 @@ namespace GRAL_2001
             Program.ParticleRngZ = new uint[capacity + 1];
             Program.ParticleAgeSeconds = new float[capacity + 1];
             Program.ParticleTurbInitialized = new bool[capacity + 1];
-
-            Console.WriteLine();
-
-            return capacity; //20260521
+            if (Program.ExactTimeEventModeEnabled)
+            {
+                Program.ParticleReleaseTimeSeconds = new double[capacity + 1];
+                Program.ParticleClockSeconds = new double[capacity + 1];
+                Program.ParticleNextSampleTimeSeconds = new double[capacity + 1];
+            }
+            else
+            {
+                // Preserve the legacy memory footprint; these clocks are ExactTime-only.
+                Program.ParticleReleaseTimeSeconds = new double[1];
+                Program.ParticleClockSeconds = new double[1];
+                Program.ParticleNextSampleTimeSeconds = new double[1];
+            }
         }
 
         private static int Set_Min_Particles_PS_TS(int source_count)

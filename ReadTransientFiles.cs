@@ -59,10 +59,18 @@ namespace GRAL_2001
             Program.SnapshotIntervalSeconds = 1.0;
             Program.SnapshotStartSeconds = 0.0;
             Program.SnapshotEndSeconds = double.MaxValue;
+            Program.SnapshotIncludeInitialFrame = false;
             Program.SnapshotOutputDir = "3D_Snapshots";
+            Program.SnapshotOutputFormat = "CompactSeries";
+            Program.SnapshotWriterQueueCapacity = 2;
+            Program.SnapshotAccumulatorMemoryMB = 1024;
+            Program.EmissionEventsFile = "GRAL_Emission_Events.csv";
+            Program.ExactTimeMaxIntegrationStepSeconds = 0.5;
             Program.SnapshotWriteFinalFrame = true;
             Program.SnapshotUseSourceGroupSum = true;
             Program.SnapshotSamplingMode = Program.SnapshotSamplingModeKind.StepEnd;
+            Program.ExactTimeEventModeEnabled = false;
+            Program.ExactTimeConfigurationError = string.Empty;
             Program.SnapshotNextTimeSeconds = Program.SnapshotStartSeconds;
             Program.SnapshotLastWrittenTimeSeconds = -1.0;
             Program.SnapshotFrameId = 0;
@@ -74,6 +82,7 @@ namespace GRAL_2001
 
             try
             {
+                bool firstTimeConfigured = false;
                 foreach (string raw in File.ReadAllLines(cfg))
                 {
                     string line = raw.Trim();
@@ -98,6 +107,8 @@ namespace GRAL_2001
                                     Program.SnapshotSamplingMode = Program.SnapshotSamplingModeKind.StepEnd;
                                 else if (mode == "intrastep")
                                     Program.SnapshotSamplingMode = Program.SnapshotSamplingModeKind.IntraStep;
+                                else if (mode == "exacttime")
+                                    Program.SnapshotSamplingMode = Program.SnapshotSamplingModeKind.ExactTime;
                                 else
                                     ProgramWriters.LogfileProblemreportWrite("Invalid SnapshotSamplingMode. Fallback to StepEnd.");
                             }
@@ -106,13 +117,45 @@ namespace GRAL_2001
                             if (TryParseDoubleValue(val, out double d1)) Program.SnapshotIntervalSeconds = d1;
                             break;
                         case "snapshotstartseconds":
-                            if (TryParseDoubleValue(val, out double d2)) Program.SnapshotStartSeconds = d2;
+                            if (TryParseDoubleValue(val, out double d2))
+                            {
+                                Program.SnapshotStartSeconds = d2;
+                                firstTimeConfigured = true;
+                            }
+                            break;
+                        case "snapshotfirsttimeseconds":
+                            if (TryParseDoubleValue(val, out double dFirst))
+                            {
+                                Program.SnapshotStartSeconds = dFirst;
+                                firstTimeConfigured = true;
+                            }
                             break;
                         case "snapshotendseconds":
                             if (TryParseDoubleValue(val, out double d3)) Program.SnapshotEndSeconds = d3;
                             break;
                         case "snapshotoutputdir":
                             Program.SnapshotOutputDir = val;
+                            break;
+                        case "snapshotoutputformat":
+                            Program.SnapshotOutputFormat = val.Trim();
+                            break;
+                        case "snapshotwriterqueuecapacity":
+                            if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int queueCapacity))
+                                Program.SnapshotWriterQueueCapacity = queueCapacity;
+                            break;
+                        case "snapshotaccumulatormemorymb":
+                            if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int memoryMb))
+                                Program.SnapshotAccumulatorMemoryMB = memoryMb;
+                            break;
+                        case "snapshotincludeinitialframe":
+                            if (TryParseBoolValue(val, out bool includeInitial)) Program.SnapshotIncludeInitialFrame = includeInitial;
+                            break;
+                        case "emissioneventsfile":
+                            Program.EmissionEventsFile = val.Trim();
+                            break;
+                        case "exacttimemaxintegrationstepseconds":
+                            if (TryParseDoubleValue(val, out double exactTimeMaxStep))
+                                Program.ExactTimeMaxIntegrationStepSeconds = exactTimeMaxStep;
                             break;
                         case "snapshotwritefinalframe":
                             if (TryParseBoolValue(val, out bool b1)) Program.SnapshotWriteFinalFrame = b1;
@@ -123,9 +166,19 @@ namespace GRAL_2001
                     }
                 }
 
+                if (Program.SnapshotSamplingMode == Program.SnapshotSamplingModeKind.ExactTime)
+                {
+                    if (!firstTimeConfigured)
+                        Program.SnapshotStartSeconds = Program.SnapshotIncludeInitialFrame ? 0.0 : 1.0;
+                    if (double.IsPositiveInfinity(Program.SnapshotEndSeconds) || Program.SnapshotEndSeconds == double.MaxValue)
+                        Program.SnapshotEndSeconds = Program.TAUS;
+                }
+
                 if (Program.SnapshotIntervalSeconds <= 0)
                 {
                     Program.Enable3DSnapshots = false;
+                    if (Program.SnapshotSamplingMode == Program.SnapshotSamplingModeKind.ExactTime)
+                        Program.ExactTimeConfigurationError = "SnapshotIntervalSeconds must be > 0.";
                     ProgramWriters.LogfileProblemreportWrite("3D snapshot export disabled: SnapshotIntervalSeconds must be > 0.");
                     return;
                 }
@@ -135,6 +188,8 @@ namespace GRAL_2001
                 if (Program.SnapshotEndSeconds < Program.SnapshotStartSeconds)
                 {
                     Program.Enable3DSnapshots = false;
+                    if (Program.SnapshotSamplingMode == Program.SnapshotSamplingModeKind.ExactTime)
+                        Program.ExactTimeConfigurationError = "SnapshotEndSeconds < SnapshotFirstTimeSeconds.";
                     ProgramWriters.LogfileProblemreportWrite("3D snapshot export disabled: SnapshotEndSeconds < SnapshotStartSeconds.");
                     return;
                 }
@@ -142,9 +197,32 @@ namespace GRAL_2001
                 if (string.IsNullOrWhiteSpace(Program.SnapshotOutputDir))
                     Program.SnapshotOutputDir = "3D_Snapshots";
 
+                if (Program.SnapshotSamplingMode == Program.SnapshotSamplingModeKind.ExactTime)
+                {
+                    if (!string.Equals(Program.SnapshotOutputFormat, "CompactSeries", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("ExactTime supports SnapshotOutputFormat=CompactSeries only.");
+                    if (Program.SnapshotWriterQueueCapacity < 1)
+                        throw new InvalidDataException("SnapshotWriterQueueCapacity must be >= 1.");
+                    if (Program.SnapshotAccumulatorMemoryMB < 16)
+                        throw new InvalidDataException("SnapshotAccumulatorMemoryMB must be >= 16.");
+                    if (!Program.SnapshotUseSourceGroupSum)
+                        throw new InvalidDataException("The first ExactTime implementation requires SnapshotUseSourceGroupSum=true.");
+                    if (string.IsNullOrWhiteSpace(Program.EmissionEventsFile))
+                        throw new InvalidDataException("EmissionEventsFile must not be empty in ExactTime mode.");
+                    if (!double.IsFinite(Program.ExactTimeMaxIntegrationStepSeconds) ||
+                        Program.ExactTimeMaxIntegrationStepSeconds <= 0.0 ||
+                        Program.ExactTimeMaxIntegrationStepSeconds > 0.5)
+                    {
+                        throw new InvalidDataException("ExactTimeMaxIntegrationStepSeconds must be finite and in (0, 0.5].");
+                    }
+                    if (Program.SnapshotStartSeconds == 0.0 && !Program.SnapshotIncludeInitialFrame)
+                        throw new InvalidDataException("SnapshotFirstTimeSeconds=0 requires SnapshotIncludeInitialFrame=true.");
+                }
+
                 if (Program.Enable3DSnapshots)
                 {
-                    Directory.CreateDirectory(Program.SnapshotOutputDir);
+                    if (Program.SnapshotSamplingMode != Program.SnapshotSamplingModeKind.ExactTime)
+                        Directory.CreateDirectory(Program.SnapshotOutputDir);
                     
                     Program.SnapshotLastWrittenTimeSeconds = -1.0;
                     Program.SnapshotFrameId = 0;
@@ -155,9 +233,14 @@ namespace GRAL_2001
                         ? Program.SnapshotStartSeconds
                         : Program.SnapshotStartSeconds + Program.SnapshotIntervalSeconds;
 
+                    string exactTimeStepInfo =
+                        Program.SnapshotSamplingMode == Program.SnapshotSamplingModeKind.ExactTime
+                        ? $", max_integration_step={Program.ExactTimeMaxIntegrationStepSeconds:0.###}s"
+                        : string.Empty;
                     string info =   $"3D snapshots enabled: mode={Program.SnapshotSamplingMode}, " +
                                     $"interval={Program.SnapshotIntervalSeconds:0.###}s, " +
-                                    $"range=[{Program.SnapshotStartSeconds:0.###},{Program.SnapshotEndSeconds:0.###}]s, " +
+                                    $"range=[{Program.SnapshotStartSeconds:0.###},{Program.SnapshotEndSeconds:0.###}]s" +
+                                    exactTimeStepInfo + ", " +
                                     $"dir={Program.SnapshotOutputDir}";
                     Console.WriteLine(info);
                     ProgramWriters.LogfileGralCoreWrite(info);
@@ -166,6 +249,8 @@ namespace GRAL_2001
             catch (Exception ex)
             {
                 Program.Enable3DSnapshots = false;
+                if (Program.SnapshotSamplingMode == Program.SnapshotSamplingModeKind.ExactTime)
+                    Program.ExactTimeConfigurationError = ex.Message;
                 string err = "Error reading GRAL_3D_Snapshots.txt. 3D snapshot export disabled: " + ex.Message;
                 Console.WriteLine(err);
                 ProgramWriters.LogfileProblemreportWrite(err);

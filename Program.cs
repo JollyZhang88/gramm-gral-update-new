@@ -178,6 +178,12 @@ namespace GRAL_2001
 
         static void Main(string[] args)
         {
+            if (ExactTimeSnapshotConverter.TryHandleCommand(args, out int converterExitCode))
+            {
+                Environment.ExitCode = converterExitCode;
+                return;
+            }
+
             int p = (int)Environment.OSVersion.Platform;
             if ((p == 4) || (p == 6) || (p == 128))
             {
@@ -275,6 +281,20 @@ namespace GRAL_2001
             try
             {
                 var asm = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                string assemblySha256 = "unavailable";
+                if (!string.IsNullOrWhiteSpace(asm) && File.Exists(asm))
+                {
+                    using (var assemblyStream = File.OpenRead(asm))
+                    using (var sha256 = System.Security.Cryptography.SHA256.Create())
+                    {
+                        assemblySha256 = BitConverter.ToString(sha256.ComputeHash(assemblyStream)).Replace("-", "");
+                    }
+                }
+                object[] versionAttributes = System.Reflection.Assembly.GetExecutingAssembly()
+                    .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false);
+                string informationalVersion = versionAttributes.Length > 0
+                    ? ((System.Reflection.AssemblyInformationalVersionAttribute)versionAttributes[0]).InformationalVersion
+                    : "unknown";
                 string cwd = Environment.CurrentDirectory;
                 string fp  = System.IO.Path.Combine(cwd, "gral_build_fingerprint.txt");
                 System.IO.File.WriteAllLines(fp, new []
@@ -282,7 +302,11 @@ namespace GRAL_2001
                     "=== GRAL Dense/Light Build Fingerprint ===",
                     $"Time={DateTime.Now:yyyy-MM-dd HH:mm:ss}",
                     $"Assembly={asm}",
+                    $"AssemblySHA256={assemblySha256}",
+                    $"AssemblyInformationalVersion={informationalVersion}",
+                    $"MaxDegreeOfParallelism={pOptions.MaxDegreeOfParallelism}",
                     $"GasBuoyancyMode={GasBuoyancyMode}",
+                    $"Dense20260625CompatibilityMode={Dense20260625CompatibilityMode}",
                     $"UseDenseGasMicroSpray={UseDenseGasMicroSpray}",
                     $"AmbientTempK={AmbientTempK}",
                     $"GasTempK={GasTempK}",
@@ -338,12 +362,15 @@ namespace GRAL_2001
                     $"DenseRandomAlongMaxStepFrac={DenseRandomAlongMaxStepFrac}",
                     $"DenseRandomCrossMaxStepFrac={DenseRandomCrossMaxStepFrac}",
                     $"DenseRandomUseAppliedSpreadDir={DenseRandomUseAppliedSpreadDir}",
+                    $"DenseColumnSmooth3x3={DenseColumnSmooth3x3}",
                     $"DenseDiagEnabled={DenseDiagEnabled}",
                     $"DenseDiagEveryNSteps={DenseDiagEveryNSteps}",
                     $"DenseDiagMaxParticleId={DenseDiagMaxParticleId}",
                     $"DenseDiagFileName={DenseDiagFileName}",
                     $"UseExplicitExitVelocityDirection={UseExplicitExitVelocityDirection}", //20260521 1852 log Trial 8 explicit point-source velocity switch
                     $"PersistParticleTurbulenceStateAcrossTaus={PersistParticleTurbulenceStateAcrossTaus}",
+                    $"UseDenseVolumeSourceFootprint={UseDenseVolumeSourceFootprint}",
+                    $"UseDenseVolumeSourceAdvectionScaling={UseDenseVolumeSourceAdvectionScaling}",
                     $"UseVolumeNeutralSpread={UseVolumeNeutralSpread}",
                     $"VolumeNeutralSpreadCoeff={VolumeNeutralSpreadCoeff}",
                     $"VolumeNeutralSpreadMaxStepFrac={VolumeNeutralSpreadMaxStepFrac}",
@@ -357,7 +384,8 @@ namespace GRAL_2001
             Console.WriteLine($"GasBuoyancyMode={GasBuoyancyMode}, UseMicroSpray={UseDenseGasMicroSpray}");
             Console.WriteLine($"GasDensityRatio0={GasDensityRatio0}, DenseVertCoeff={DenseVertCoeff}, DenseMixFactor={DenseMixFactor}, DenseEntrainmentFactor={DenseEntrainmentFactor}");
             Console.WriteLine($"UseExplicitExitVelocityDirection={UseExplicitExitVelocityDirection}"); //20260521 1852 expose explicit point-source velocity switch at startup
-            Console.WriteLine($"PersistParticleTurbulenceStateAcrossTaus={PersistParticleTurbulenceStateAcrossTaus}");
+            Console.WriteLine($"Dense20260625CompatibilityMode={Dense20260625CompatibilityMode}, PersistParticleTurbulenceStateAcrossTaus={PersistParticleTurbulenceStateAcrossTaus}");
+            Console.WriteLine($"UseDenseVolumeSourceFootprint={UseDenseVolumeSourceFootprint}, UseDenseVolumeSourceAdvectionScaling={UseDenseVolumeSourceAdvectionScaling}");
             Console.WriteLine($"UseVolumeNeutralSpread={UseVolumeNeutralSpread}, VolumeNeutralSpreadCoeff={VolumeNeutralSpreadCoeff}, VolumeNeutralSpreadMaxStepFrac={VolumeNeutralSpreadMaxStepFrac}");
 
             //Create large arrays
@@ -480,7 +508,25 @@ namespace GRAL_2001
             }
 
             //emission modulation for transient mode
-            ReaderClass.ReadEmissionTimeseries();
+            if (SnapshotSamplingMode == SnapshotSamplingModeKind.ExactTime)
+            {
+                try
+                {
+                    EmissionEventScheduler.RejectLegacyEmissionTimeseriesFile();
+                }
+                catch (Exception ex)
+                {
+                    string error = "ExactTime configuration failed: " + ex.Message;
+                    Console.WriteLine("[ERR] " + error);
+                    ProgramWriters.LogfileProblemreportWrite(error);
+                    Environment.ExitCode = 2;
+                    return;
+                }
+            }
+            else
+            {
+                ReaderClass.ReadEmissionTimeseries();
+            }
 
             //Create Vegetation array only in areas of interest and at point 0/0 -> reduce memory footprint
             //VEG = CreateArray<float[][]>(NII + 2, () => CreateArray<float[]>(NJJ + 2, () => new float[NKK + 1]));
@@ -626,6 +672,38 @@ namespace GRAL_2001
 
             ConfigurePgtStdDeviationV();
 
+            ExactTimeEventModeEnabled = SnapshotSamplingMode == SnapshotSamplingModeKind.ExactTime;
+            if (ExactTimeEventModeEnabled)
+            {
+                try
+                {
+                    if (!string.IsNullOrEmpty(ExactTimeConfigurationError))
+                        throw new InvalidDataException(ExactTimeConfigurationError);
+                    if (ISTATIONAER != Consts.TransientMode)
+                        throw new InvalidDataException("SnapshotSamplingMode=ExactTime requires transient GRAL mode.");
+                    if (!ContinuousTraj)
+                        throw new InvalidDataException("SnapshotSamplingMode=ExactTime requires ContinuousTraj=true.");
+                    if (TAUS < 300)
+                        throw new InvalidDataException($"ExactTime event mode requires TAUS >= 300 s; configured TAUS={TAUS} s.");
+                    if (IWETstart != 1)
+                        throw new InvalidDataException("ExactTime event mode requires a fresh run with IWETstart=1; transient restart files are not supported.");
+                    EmissionEventScheduler.RejectLegacyEmissionTimeseriesFile();
+                    double availableDuration = TAUS * Math.Max(1, MeteoTimeSer.Count);
+                    if (SnapshotEndSeconds > availableDuration + 1e-9)
+                        throw new InvalidDataException($"SnapshotEndSeconds={SnapshotEndSeconds:0.###} exceeds available meteorological duration {availableDuration:0.###} s.");
+
+                    EmissionEventScheduler.LoadAndValidate(EmissionEventsFile);
+                }
+                catch (Exception ex)
+                {
+                    string error = "ExactTime configuration failed: " + ex.Message;
+                    Console.WriteLine("[ERR] " + error);
+                    ProgramWriters.LogfileProblemreportWrite(error);
+                    Environment.ExitCode = 2;
+                    return;
+                }
+            }
+
             TransientReleaseEnabled = (ISTATIONAER == Consts.TransientMode) &&
                                       ContinuousTraj &&
                                       EmissionTimeseriesExist &&
@@ -669,6 +747,22 @@ namespace GRAL_2001
 
             // freeze time base once; do not follow later IWETstart rewrites//20260402
             SnapshotIWETBase = IWETstart; 
+
+            if (ExactTimeEventModeEnabled && Enable3DSnapshots)
+            {
+                try
+                {
+                    ExactTimeSnapshotManager.Start();
+                }
+                catch (Exception ex)
+                {
+                    string error = "ExactTime snapshot initialization failed: " + ex.Message;
+                    Console.WriteLine("[ERR] " + error);
+                    ProgramWriters.LogfileProblemreportWrite(error);
+                    Environment.ExitCode = 3;
+                    return;
+                }
+            }
 
             // read vegetation deposition factors
             VegetationDepoVelFactors = ReaderClass.ReadVegetationDeposition();
@@ -965,6 +1059,10 @@ namespace GRAL_2001
                         if (FirstLoop)
                         {
                             StartCoordinates.Calculate();
+                            if (Program.ExactTimeEventModeEnabled)
+                            {
+                                EmissionEventScheduler.ApplyParticleMetadata();
+                            }
                             ActiveParticleMax = NTEILMAX; //20260521
                         }
                     }
@@ -1046,20 +1144,32 @@ namespace GRAL_2001
                     }
                     
                     int particleUpperBound = Program.TransientReleaseEnabled ? ActiveParticleMax + 1 : NTEILMAX + 1; //20260521
-                    if (Program.TransientReleaseEnabled) //20260521
+                    try
                     {
-                        if (particleUpperBound > 1)
+                        if (Program.TransientReleaseEnabled) //20260521
                         {
-                            ParallelParticleDriver(1, particleUpperBound); //20260521
+                            if (particleUpperBound > 1)
+                            {
+                                ParallelParticleDriver(1, particleUpperBound); //20260521
+                            }
+                        }
+                        else if (Program.ContinuousTraj)//20260113 //20260521
+                        {
+                            ParallelParticleDriver(1, NTEILMAX + 1);
+                        }
+                        else
+                        {
+                            ParallelParticleDriver(1, NTEILMAX + 1);//20260408
                         }
                     }
-                    else if (Program.ContinuousTraj)//20260113 //20260521
+                    catch (Exception ex) when (ExactTimeEventModeEnabled)
                     {
-                        ParallelParticleDriver(1, NTEILMAX + 1);
-                    }
-                    else
-                    {
-                        ParallelParticleDriver(1, NTEILMAX + 1);//20260408
+                        ExactTimeSnapshotManager.Abort();
+                        string error = "ExactTime particle integration failed: " + ex.GetBaseException().Message;
+                        Console.WriteLine("[ERR] " + error);
+                        ProgramWriters.LogfileProblemreportWrite(error);
+                        Environment.ExitCode = 4;
+                        return;
                     }
                     if (Program.TransientReleaseEnabled) //20260521
                     {
@@ -1094,7 +1204,10 @@ namespace GRAL_2001
                         double stepStartSimTimeSeconds = (Program.IWET - Program.SnapshotIWETBase) * Program.TAUS;//20260402
                         double simTimeSeconds = stepStartSimTimeSeconds + Program.TAUS;//20260402
                         bool isLastTransientStep = Program.IWET >= Program.MeteoTimeSer.Count;
-                        TryWrite3DSnapshotFrame(WriteClass, simTimeSeconds, isLastTransientStep);
+                        if (SnapshotSamplingMode == SnapshotSamplingModeKind.ExactTime)
+                            ExactTimeSnapshotManager.FlushFramesThrough(simTimeSeconds);
+                        else
+                            TryWrite3DSnapshotFrame(WriteClass, simTimeSeconds, isLastTransientStep);
                         Console.WriteLine("[DBG] Enter TransferNonSteadyStateConcentrations");//20250106
                         TransferNonSteadyStateConcentrations(WriteClass, ref ThreadWriteConz4dFile);
                     }
@@ -1150,6 +1263,24 @@ namespace GRAL_2001
 
                 } //skipped situation if no entry in meteopgt.all could be found in transient GRAL mode
             } // loop for all meteorological situations
+
+            if (ExactTimeEventModeEnabled && Enable3DSnapshots)
+            {
+                try
+                {
+                    ExactTimeSnapshotManager.CompleteAndWait();
+                }
+                catch (Exception ex)
+                {
+                    string error = "ExactTime snapshot output failed: " + ex.Message;
+                    Console.WriteLine("[ERR] " + error);
+                    ProgramWriters.LogfileProblemreportWrite(error);
+                    throw new InvalidOperationException(error, ex);
+                }
+            }
+
+            // 20260729 diagnostics are serialized only after all particle physics has completed.
+            Zeitschleife.FlushDenseDiagnostics();
 
             // Write summarized emission per source group and 3D Concentration file
             if (ISTATIONAER == Consts.TransientMode)
@@ -1209,8 +1340,9 @@ namespace GRAL_2001
 
         private static float ResolvePgtStdDeviationAveragingTimeSeconds(out string averagingSource)
         {
-            // 20260625 PGT background turbulence averaging is independent of dense/neutral gas mode.
-            if (ISTATIONAER == Consts.TransientMode &&
+            // 20260729 the all-switches-off dense path keeps the 20260625 TAUS-only averaging.
+            if (!Dense20260625CompatibilityMode &&
+                ISTATIONAER == Consts.TransientMode &&
                 MeteoTimeSer != null &&
                 MeteoTimeSer.Count > 0)
             {
@@ -1568,6 +1700,14 @@ namespace GRAL_2001
                 else if (key.Equals("PersistParticleTurbulenceStateAcrossTaus", StringComparison.OrdinalIgnoreCase))
                 {
                     if (TryParseDenseBool(val, out var parsed)) Program.PersistParticleTurbulenceStateAcrossTaus = parsed;
+                }
+                else if (key.Equals("UseDenseVolumeSourceFootprint", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.UseDenseVolumeSourceFootprint = parsed;
+                }
+                else if (key.Equals("UseDenseVolumeSourceAdvectionScaling", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseDenseBool(val, out var parsed)) Program.UseDenseVolumeSourceAdvectionScaling = parsed;
                 }
                 else if (key.Equals("UseDensePassiveTransition", StringComparison.OrdinalIgnoreCase))
                 {

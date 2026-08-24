@@ -29,7 +29,9 @@ namespace GRAL_2001
         private const float a3Const = 1.1F;
         private const float Pi2F = 2F * MathF.PI;
         private const float RNG_Const = 2.328306435454494e-10F;
-        private static readonly object DenseDiagLock = new object();
+        private static readonly object DenseDiagFlushLock = new object();
+        private static readonly ThreadLocal<List<DenseDiagRecord>> DenseDiagBuffers =
+            new ThreadLocal<List<DenseDiagRecord>>(() => new List<DenseDiagRecord>(), true);
         private static bool DenseDiagHeaderWritten = false;
         private static float NextUniform01(ref uint m_z, ref uint m_w)
         {
@@ -64,7 +66,8 @@ namespace GRAL_2001
             sourceDistance = 0f;
             sourceRadius = 0f;
 
-            if (sourceType != Consts.SourceTypeVolume ||
+            if (!Program.UseDenseVolumeSourceFootprint ||
+                sourceType != Consts.SourceTypeVolume ||
                 sourceIndex <= 0 ||
                 sourceIndex > Program.VS_Count ||
                 Program.VS_X == null ||
@@ -406,7 +409,7 @@ namespace GRAL_2001
         }
 
         private static DenseLocalMetrics UpdateDenseLocalMetrics(
-            ref Program.DenseGasState state,
+            Program.DenseGasState state,
             float rhoBulk,
             float rhoAir,
             float windSpeed,
@@ -455,17 +458,6 @@ namespace GRAL_2001
             if (!IsFinite(suppression)) suppression = 1f;
             suppression = Math.Clamp(suppression, Math.Clamp(Program.DenseVerticalSuppressionMin, 0f, 1f), 1f);
 
-            state.dbgRhoExcess = rhoExcess;
-            state.dbgColumnExcess = columnExcess;
-            state.dbgGPrime = gPrime;
-            state.dbgHeff = hbulk;
-            state.dbgUMix = uMix;
-            state.dbgRiBulk = riBulk;
-            state.dbgFrDense = frDense;
-            state.dbgVerticalSuppression = suppression;
-            state.dbgUstar = ustarSafe;
-            state.dbgSigmaW = sigmaWSafe;
-
             return new DenseLocalMetrics
             {
                 RhoExcess = rhoExcess,
@@ -482,7 +474,28 @@ namespace GRAL_2001
             };
         }
 
-        internal static void ApplyDenseTurbulenceSuppression(ref Program.DenseGasState state, ref float velz)
+        private static void StoreDenseLocalMetricsDiagnostics(
+            ref Program.DenseGasState state,
+            DenseLocalMetrics metrics)
+        {
+            state.dbgRhoExcess = metrics.RhoExcess;
+            state.dbgColumnExcess = metrics.ColumnExcess;
+            state.dbgGPrime = metrics.GPrime;
+            state.dbgHeff = metrics.Hbulk;
+            state.dbgUMix = metrics.UMix;
+            state.dbgRiBulk = metrics.RiBulk;
+            state.dbgFrDense = metrics.FrDense;
+            state.dbgVerticalSuppression = metrics.VerticalSuppression;
+            state.dbgUstar = metrics.Ustar;
+            state.dbgSigmaW = metrics.SigmaW;
+        }
+
+        internal static void ApplyDenseTurbulenceSuppression(
+            ref Program.DenseGasState state,
+            ref float velz,
+            float windSpeed,
+            float ustar,
+            float sigmaW)
         {
             if (Program.GasBuoyancyMode != 1 || !Program.UseDenseTurbulenceSuppression)
             {
@@ -494,7 +507,12 @@ namespace GRAL_2001
                 return;
             }
 
-            float suppression = state.dbgVerticalSuppression;
+            float rhoAir = DenseRhoAir();
+            float rhoBulk = state.rhoBulk > 0f ? state.rhoBulk : rhoAir;
+            DenseLocalMetrics metrics = UpdateDenseLocalMetrics(state, rhoBulk, rhoAir, windSpeed, ustar, sigmaW);
+            StoreDenseLocalMetricsDiagnostics(ref state, metrics);
+
+            float suppression = metrics.VerticalSuppression;
             if (!IsFinite(suppression) || !(suppression > 0f))
             {
                 return;
@@ -586,7 +604,7 @@ namespace GRAL_2001
             }
             relax = Math.Clamp(relax, 0f, 1f);
             float maxRelax = Math.Clamp(Program.DenseMaxRelaxPerStep, 0f, 1f); // 20260625 cap entrainment dilution per step
-            if (maxRelax > 0f)
+            if (!Program.Dense20260625CompatibilityMode && maxRelax > 0f)
             {
                 relax = MathF.Min(relax, maxRelax);
             }
@@ -614,6 +632,11 @@ namespace GRAL_2001
             float dt,
             DenseLocalMetrics metrics)
         {
+            if (!Program.UseDensePassiveTransition)
+            {
+                return false;
+            }
+
             float rhoExcess = metrics.RhoExcess;
             float columnExcess = metrics.ColumnExcess;
 
@@ -621,11 +644,6 @@ namespace GRAL_2001
             state.dbgColumnExcess = columnExcess;
             state.dbgPassiveDynamicCandidate = 0f;
             state.dbgPassiveHardCandidate = 0f;
-
-            if (!Program.UseDensePassiveTransition)
-            {
-                return false;
-            }
 
             if (state.denseAge < MathF.Max(0f, Program.DensePassiveMinAge))
             {
@@ -650,11 +668,11 @@ namespace GRAL_2001
 
             float passiveExcess = MathF.Max(0f, Program.DensePassiveExcess);
             bool hasColumn = state.ColumnCount > 0;
-            bool candidate = rhoExcess < passiveExcess && (!hasColumn || columnExcess < passiveExcess); // 20260625 use particle and column excess when column data exists
+            bool requireColumn = Program.DensePassiveUseColumn && hasColumn;
+            bool candidate = rhoExcess < passiveExcess && (!requireColumn || columnExcess < passiveExcess);
             if (Program.UseDenseDynamicTransition)
             {
                 // 20260627 Dynamic dense-to-passive handoff: density must be weak and the gravity-current metric must no longer dominate.
-                bool requireColumn = hasColumn;
                 float hardExcess = MathF.Max(Program.DenseEpsNeutral, Program.DensePassiveHardExcess);
                 bool hardCandidate = rhoExcess < hardExcess && (!requireColumn || columnExcess < hardExcess);
                 bool densityCandidate = rhoExcess < passiveExcess && (!requireColumn || columnExcess < passiveExcess);
@@ -777,54 +795,127 @@ namespace GRAL_2001
             }
         }
 
-        internal static void DenseDiagWriteParticle(
+        private const string DenseDiagHeader =
+            "time_step\tparticle_id\tsub_particle_id\tphase\tdenseAge\tgroundSpreadAge\tpassiveCandidateAge\tpassiveDecayAge\tpassiveDecayActive\theight\thitGround\trhoBulk\trhoExcess\tBbulkLocal\tHbulkLocal\tColumnCount\twp\tup\tvp\tUg\tUgPhys\tUgCapByStep\tMixFactorUsed\tMixK\tMixRelax\tSpreadDirX\tSpreadDirY\tSpreadAppliedDirX\tSpreadAppliedDirY\tSpreadAlongWindFactor\tSpreadCrossWindFactor\tSpreadWindBias\tDenseEllipticCapMode\tDenseAlongStepCapFactor\tDenseCrossStepCapFactor\tSpreadDirMode\tSpreadSourceDistance\tSpreadSourceRadius\tGroundWindSlipX\tGroundWindSlipY\tUgsApplied\tVgsApplied\tKpar\tKperp\tRandAlong\tRandCross\tDenseRandX\tDenseRandY\tgPrime\tHeff\tUMix\tRiBulk\tFrDense\tVerticalSuppression\tUstar\tSigmaW\tPassiveDynamicCandidate\tPassiveHardCandidate\tEntrainmentUe\tEntrainmentTau\tEntrainmentRelax\tUX_after\tUY_after\tUZ_after";
+
+        private struct DenseDiagRecord
+        {
+            public int WeatherNumber;
+            public int TimeStep;
+            public long ParticleId;
+            public int SubParticleId;
+            public Program.DenseGasState State;
+            public float Height;
+            public float UxAfter;
+            public float UyAfter;
+            public float UzAfter;
+        }
+
+        internal static void DenseDiagCaptureParticle(
             int timeStepOrLoopIndex,
-            int particleId,
-            ref Program.DenseGasState state,
+            long particleId,
+            Program.DenseGasState state,
             float height,
             float uxAfter,
             float uyAfter,
-            float uzAfter)
+            float uzAfter,
+            int subParticleId = 0)
         {
-            if (!Program.DenseDiagEnabled)
-            {
-                return;
-            }
-
             int every = Math.Max(1, Program.DenseDiagEveryNSteps);
             if (timeStepOrLoopIndex >= 0 && timeStepOrLoopIndex % every != 0)
             {
                 return;
             }
-            if (particleId > Program.DenseDiagMaxParticleId)
+            if (particleId <= 0 ||
+                Program.DenseDiagMaxParticleId <= 0 ||
+                particleId > Program.DenseDiagMaxParticleId)
             {
                 return;
             }
 
-            string fileName = string.IsNullOrWhiteSpace(Program.DenseDiagFileName)
-                ? "DenseGas_Diagnostics.tsv"
-                : Program.DenseDiagFileName;
-            string path = System.IO.Path.Combine(Environment.CurrentDirectory, fileName);
-
-            const string header =
-                "time_step\tparticle_id\tphase\tdenseAge\tgroundSpreadAge\tpassiveCandidateAge\tpassiveDecayAge\tpassiveDecayActive\theight\thitGround\trhoBulk\trhoExcess\tBbulkLocal\tHbulkLocal\tColumnCount\twp\tup\tvp\tUg\tUgPhys\tUgCapByStep\tMixFactorUsed\tMixK\tMixRelax\tSpreadDirX\tSpreadDirY\tSpreadAppliedDirX\tSpreadAppliedDirY\tSpreadAlongWindFactor\tSpreadCrossWindFactor\tSpreadWindBias\tDenseEllipticCapMode\tDenseAlongStepCapFactor\tDenseCrossStepCapFactor\tSpreadDirMode\tSpreadSourceDistance\tSpreadSourceRadius\tGroundWindSlipX\tGroundWindSlipY\tUgsApplied\tVgsApplied\tKpar\tKperp\tRandAlong\tRandCross\tDenseRandX\tDenseRandY\tgPrime\tHeff\tUMix\tRiBulk\tFrDense\tVerticalSuppression\tUstar\tSigmaW\tPassiveDynamicCandidate\tPassiveHardCandidate\tEntrainmentUe\tEntrainmentTau\tEntrainmentRelax\tUX_after\tUY_after\tUZ_after"; // 20260627 append dense Ri/Fr and entrainment diagnostics
-
-            string line = FormattableString.Invariant(
-                $"{timeStepOrLoopIndex}\t{particleId}\t{state.phase}\t{state.denseAge}\t{state.groundSpreadAge}\t{state.passiveCandidateAge}\t{state.passiveDecayAge}\t{state.passiveDecayActive}\t{height}\t{state.hitGroundOnce}\t{state.rhoBulk}\t{state.dbgRhoExcess}\t{state.BbulkLocal}\t{state.HbulkLocal}\t{state.ColumnCount}\t{state.wp}\t{state.up}\t{state.vp}\t{state.Ug}\t{state.dbgUgPhys}\t{state.dbgUgCapByStep}\t{state.dbgMixFactorUsed}\t{state.dbgMixK}\t{state.dbgMixRelax}\t{state.spreadDirX}\t{state.spreadDirY}\t{state.spreadAppliedDirX}\t{state.spreadAppliedDirY}\t{state.dbgSpreadAlongWindFactor}\t{state.dbgSpreadCrossWindFactor}\t{state.dbgSpreadWindBias}\t{state.dbgDenseEllipticCapMode}\t{state.dbgDenseAlongStepCapFactor}\t{state.dbgDenseCrossStepCapFactor}\t{state.dbgSpreadDirMode}\t{state.dbgSpreadSourceDistance}\t{state.dbgSpreadSourceRadius}\t{state.dbgGroundWindSlipX}\t{state.dbgGroundWindSlipY}\t{state.dbgUgsApplied}\t{state.dbgVgsApplied}\t{state.dbgKpar}\t{state.dbgKperp}\t{state.dbgRandAlong}\t{state.dbgRandCross}\t{state.dbgDenseRandX}\t{state.dbgDenseRandY}\t{state.dbgGPrime}\t{state.dbgHeff}\t{state.dbgUMix}\t{state.dbgRiBulk}\t{state.dbgFrDense}\t{state.dbgVerticalSuppression}\t{state.dbgUstar}\t{state.dbgSigmaW}\t{state.dbgPassiveDynamicCandidate}\t{state.dbgPassiveHardCandidate}\t{state.dbgEntrainmentUe}\t{state.dbgEntrainmentTau}\t{state.dbgEntrainmentRelax}\t{uxAfter}\t{uyAfter}\t{uzAfter}");
-
-            lock (DenseDiagLock)
+            DenseDiagBuffers.Value.Add(new DenseDiagRecord
             {
+                WeatherNumber = Program.IWET,
+                TimeStep = timeStepOrLoopIndex,
+                ParticleId = particleId,
+                SubParticleId = Math.Max(0, subParticleId),
+                State = state,
+                Height = height,
+                UxAfter = uxAfter,
+                UyAfter = uyAfter,
+                UzAfter = uzAfter
+            });
+        }
+
+        private static string FormatDenseDiagRecord(DenseDiagRecord record)
+        {
+            Program.DenseGasState state = record.State;
+            float rhoAir = DenseRhoAir();
+            float rhoBulk = state.rhoBulk > 0f ? state.rhoBulk : rhoAir;
+            DenseLocalMetrics diagnosticMetrics = UpdateDenseLocalMetrics(
+                state,
+                rhoBulk,
+                rhoAir,
+                state.dbgWind,
+                state.dbgUstar,
+                state.dbgSigmaW);
+            return FormattableString.Invariant(
+                $"{record.TimeStep}\t{record.ParticleId}\t{record.SubParticleId}\t{state.phase}\t{state.denseAge}\t{state.groundSpreadAge}\t{state.passiveCandidateAge}\t{state.passiveDecayAge}\t{state.passiveDecayActive}\t{record.Height}\t{state.hitGroundOnce}\t{state.rhoBulk}\t{diagnosticMetrics.RhoExcess}\t{state.BbulkLocal}\t{state.HbulkLocal}\t{state.ColumnCount}\t{state.wp}\t{state.up}\t{state.vp}\t{state.Ug}\t{state.dbgUgPhys}\t{state.dbgUgCapByStep}\t{state.dbgMixFactorUsed}\t{state.dbgMixK}\t{state.dbgMixRelax}\t{state.spreadDirX}\t{state.spreadDirY}\t{state.spreadAppliedDirX}\t{state.spreadAppliedDirY}\t{state.dbgSpreadAlongWindFactor}\t{state.dbgSpreadCrossWindFactor}\t{state.dbgSpreadWindBias}\t{state.dbgDenseEllipticCapMode}\t{state.dbgDenseAlongStepCapFactor}\t{state.dbgDenseCrossStepCapFactor}\t{state.dbgSpreadDirMode}\t{state.dbgSpreadSourceDistance}\t{state.dbgSpreadSourceRadius}\t{state.dbgGroundWindSlipX}\t{state.dbgGroundWindSlipY}\t{state.dbgUgsApplied}\t{state.dbgVgsApplied}\t{state.dbgKpar}\t{state.dbgKperp}\t{state.dbgRandAlong}\t{state.dbgRandCross}\t{state.dbgDenseRandX}\t{state.dbgDenseRandY}\t{diagnosticMetrics.GPrime}\t{diagnosticMetrics.Hbulk}\t{diagnosticMetrics.UMix}\t{diagnosticMetrics.RiBulk}\t{diagnosticMetrics.FrDense}\t{diagnosticMetrics.VerticalSuppression}\t{diagnosticMetrics.Ustar}\t{diagnosticMetrics.SigmaW}\t{state.dbgPassiveDynamicCandidate}\t{state.dbgPassiveHardCandidate}\t{state.dbgEntrainmentUe}\t{state.dbgEntrainmentTau}\t{state.dbgEntrainmentRelax}\t{record.UxAfter}\t{record.UyAfter}\t{record.UzAfter}");
+        }
+
+        internal static void FlushDenseDiagnostics()
+        {
+            lock (DenseDiagFlushLock)
+            {
+                List<DenseDiagRecord> records = DenseDiagBuffers.Values
+                    .SelectMany(buffer => buffer)
+                    .OrderBy(record => record.WeatherNumber)
+                    .ThenBy(record => record.TimeStep)
+                    .ThenBy(record => record.ParticleId)
+                    .ThenBy(record => record.SubParticleId)
+                    .ToList();
+
+                foreach (List<DenseDiagRecord> buffer in DenseDiagBuffers.Values)
+                {
+                    buffer.Clear();
+                }
+
+                if (!Program.DenseDiagEnabled || records.Count == 0)
+                {
+                    return;
+                }
+
+                string fileName = string.IsNullOrWhiteSpace(Program.DenseDiagFileName)
+                    ? "DenseGas_Diagnostics.tsv"
+                    : Program.DenseDiagFileName;
+                string path = System.IO.Path.Combine(Environment.CurrentDirectory, fileName);
+
                 if (!DenseDiagHeaderWritten)
                 {
                     bool needHeader = !System.IO.File.Exists(path) || new System.IO.FileInfo(path).Length == 0;
                     if (needHeader)
                     {
-                        Program.WriteLineSafe(path, header, append: true);
+                        Program.WriteLineSafe(path, DenseDiagHeader, append: true);
                     }
                     DenseDiagHeaderWritten = true;
                 }
 
-                Program.WriteLineSafe(path, line, append: true);
+                foreach (DenseDiagRecord record in records)
+                {
+                    Program.WriteLineSafe(path, FormatDenseDiagRecord(record), append: true);
+                }
+            }
+        }
+
+        internal static void ClearDenseDiagnostics()
+        {
+            lock (DenseDiagFlushLock)
+            {
+                foreach (List<DenseDiagRecord> buffer in DenseDiagBuffers.Values)
+                {
+                    buffer.Clear();
+                }
+                DenseDiagHeaderWritten = false;
             }
         }
 
@@ -838,8 +929,6 @@ namespace GRAL_2001
             int sourceIndex = 0,
             double particleX = 0.0,
             double particleY = 0.0,
-            int timeStepOrLoopIndex = -1,
-            int particleId = -1,
             float ustar = 0f,
             float sigmaW = 0f)
         {
@@ -885,9 +974,27 @@ namespace GRAL_2001
             bool wantDense = (Program.GasBuoyancyMode == 1);
             float rhoRatio = rhoBulk / MathF.Max(1e-6f, rhoAir);
             float delta = MathF.Abs(rhoRatio - 1.0f);
-            DenseLocalMetrics denseMetrics = UpdateDenseLocalMetrics(ref state, rhoBulk, rhoAir, windSpeed, ustar, sigmaW); // 20260627 Ri/Fr diagnostics
-            float bForGate = denseMetrics.Bbulk;
-            float denseToPassiveExcess = MathF.Max(Program.DenseEpsNeutral, Program.DensePassiveExcess); // 20260625 dense handoff should not wait for near-zero excess
+            bool compatibilityMode = Program.Dense20260625CompatibilityMode;
+            float legacyRhoExcess = MathF.Max(0f, (rhoBulk - rhoAir) / MathF.Max(1e-6f, rhoAir));
+            DenseLocalMetrics denseMetrics = default(DenseLocalMetrics);
+            if (compatibilityMode)
+            {
+                state.dbgRhoExcess = legacyRhoExcess;
+                state.dbgColumnExcess = MathF.Max(0f, state.BbulkLocal);
+                state.dbgUstar = ustar;
+                state.dbgSigmaW = sigmaW;
+            }
+            else
+            {
+                denseMetrics = UpdateDenseLocalMetrics(state, rhoBulk, rhoAir, windSpeed, ustar, sigmaW);
+                StoreDenseLocalMetricsDiagnostics(ref state, denseMetrics);
+            }
+            float bForGate = compatibilityMode
+                ? (state.BbulkLocal > 0f ? state.BbulkLocal : legacyRhoExcess)
+                : denseMetrics.Bbulk;
+            float denseToPassiveExcess = compatibilityMode
+                ? Program.DenseEpsNeutral
+                : MathF.Max(Program.DenseEpsNeutral, Program.DensePassiveExcess);
             bool denseAlive = bForGate > denseToPassiveExcess;
 
             if (!wantDense)
@@ -983,7 +1090,11 @@ namespace GRAL_2001
                     state.dbgVgsApplied = 0f;
 
                     ApplyDenseDensityRelaxation(ref state, rhoBulk, rhoAir, dt, windSpeed, 0f, denseMetrics);
-                    denseMetrics = UpdateDenseLocalMetrics(ref state, state.rhoBulk, rhoAir, windSpeed, ustar, sigmaW); // 20260627 transition uses post-relaxation density
+                    if (!compatibilityMode)
+                    {
+                        denseMetrics = UpdateDenseLocalMetrics(state, state.rhoBulk, rhoAir, windSpeed, ustar, sigmaW);
+                        StoreDenseLocalMetricsDiagnostics(ref state, denseMetrics);
+                    }
 
                     if (!Program.UseDensePassiveTransition &&
                         MathF.Abs(state.rhoBulk - rhoAir) / MathF.Max(1e-6f, rhoAir) < Program.DenseEpsNeutral)
@@ -1036,10 +1147,11 @@ namespace GRAL_2001
                 state.spreadDirX = eSpreadX;
                 state.spreadDirY = eSpreadY;
 
-                float Hbulk = denseMetrics.Hbulk; // 20260627 prefer column bulk when available
+                float Hbulk = compatibilityMode ? state.HbulkLocal : denseMetrics.Hbulk;
                 if (Hbulk <= 0f) Hbulk = MathF.Max(Program.DenseGroundEps, state.cloudDepth);
 
-                float Bbulk = denseMetrics.Bbulk; // 20260627 prefer column density excess when available
+                float Bbulk = compatibilityMode ? state.BbulkLocal : denseMetrics.Bbulk;
+                if (Bbulk <= 0f) Bbulk = legacyRhoExcess;
                 if (Bbulk < 0f) Bbulk = 0f;
 
                 float UgPhys = Program.DenseSpreadFactor * MathF.Sqrt(MathF.Max(0f, 2f * 9.81f * Bbulk * Hbulk));
@@ -1051,6 +1163,7 @@ namespace GRAL_2001
 
                 float volumeSourceAdvectiveSpreadScale = 1f;
                 bool scaleVolumeSourceAdvectiveSpread =
+                    Program.UseDenseVolumeSourceAdvectionScaling &&
                     sourceType == Consts.SourceTypeVolume &&
                     state.dbgSpreadDirMode == 0f &&
                     state.dbgSpreadSourceRadius > 0f &&
@@ -1171,7 +1284,11 @@ namespace GRAL_2001
                 uz += state.wp;
 
                 ApplyDenseDensityRelaxation(ref state, rhoBulk, rhoAir, dt, windSpeed, Hbulk, denseMetrics);
-                denseMetrics = UpdateDenseLocalMetrics(ref state, state.rhoBulk, rhoAir, windSpeed, ustar, sigmaW); // 20260627 transition uses post-relaxation density
+                if (!compatibilityMode)
+                {
+                    denseMetrics = UpdateDenseLocalMetrics(state, state.rhoBulk, rhoAir, windSpeed, ustar, sigmaW);
+                    StoreDenseLocalMetricsDiagnostics(ref state, denseMetrics);
+                }
 
                 if (!Program.UseDensePassiveTransition &&
                     MathF.Abs(state.rhoBulk - rhoAir) / MathF.Max(1e-6f, rhoAir) < Program.DenseEpsNeutral)
@@ -1203,19 +1320,26 @@ namespace GRAL_2001
             if (cellX < 0 || cellX >= Program.DenseColumnCount.Length) return;
             if (cellY < 0 || cellY >= Program.DenseColumnCount[cellX].Length) return;
             if (Program.DenseColumnLocks == null || Program.DenseColumnLocks.Length == 0) return;
-            if (!(weight > 0.0) || double.IsNaN(weight) || double.IsInfinity(weight)) return; // 20260625 require physical mass-time weight
+            bool useWeightedColumn = !Program.Dense20260625CompatibilityMode;
+            if (useWeightedColumn && (!(weight > 0.0) || double.IsNaN(weight) || double.IsInfinity(weight))) return;
 
             int lockId = DenseColumnLockIndex(cellX, cellY, Program.DenseColumnLocks.Length);
             lock (Program.DenseColumnLocks[lockId])
             {
-                Program.DenseColumnSumH[cellX][cellY] += heightAboveTerrain * weight; // 20260625 weighted dense column bulk
-                Program.DenseColumnSumRho[cellX][cellY] += rhoParticle * weight; // 20260625 weighted dense column bulk
-                Program.DenseColumnSumWeight[cellX][cellY] += weight; // 20260625 mass-time column weight
+                double columnWeight = useWeightedColumn ? weight : 1.0;
+                Program.DenseColumnSumH[cellX][cellY] += heightAboveTerrain * columnWeight;
+                Program.DenseColumnSumRho[cellX][cellY] += rhoParticle * columnWeight;
+                if (useWeightedColumn)
+                {
+                    Program.DenseColumnSumWeight[cellX][cellY] += columnWeight;
+                }
                 int count = ++Program.DenseColumnCount[cellX][cellY];
-                double sumWeight = Math.Max(1e-30, Program.DenseColumnSumWeight[cellX][cellY]);
+                double divisor = useWeightedColumn
+                    ? Math.Max(1e-30, Program.DenseColumnSumWeight[cellX][cellY])
+                    : Math.Max(1, count);
 
-                float hbulk = (float)(Program.DenseColumnSumH[cellX][cellY] / sumWeight);
-                float rhobulk = (float)(Program.DenseColumnSumRho[cellX][cellY] / sumWeight);
+                float hbulk = (float)(Program.DenseColumnSumH[cellX][cellY] / divisor);
+                float rhobulk = (float)(Program.DenseColumnSumRho[cellX][cellY] / divisor);
                 float bbulk = MathF.Max(0f, (rhobulk - rhoAir) / MathF.Max(1e-6f, rhoAir));
 
                 Program.DenseColumnHbulk[cellX][cellY] = hbulk;
@@ -1263,7 +1387,8 @@ namespace GRAL_2001
                 {
                     int c = Program.DenseColumnCount[i][j];
                     if (c <= 0) continue;
-                    double w = (Program.DenseColumnSumWeight != null &&
+                    double w = (!Program.Dense20260625CompatibilityMode &&
+                                Program.DenseColumnSumWeight != null &&
                                 i < Program.DenseColumnSumWeight.Length &&
                                 j < Program.DenseColumnSumWeight[i].Length)
                         ? Program.DenseColumnSumWeight[i][j]
@@ -1331,6 +1456,75 @@ namespace GRAL_2001
 
             // reflected upward speed
             velzold = wr;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void ClampExactEventTimeStep(ref float idt, double currentTime, double nextSampleTime, double meteorologicalWindowEnd)
+        {
+            double configuredMaximum = Program.ExactTimeMaxIntegrationStepSeconds;
+            if (!double.IsFinite(configuredMaximum) || configuredMaximum <= 0.0 || configuredMaximum > 0.5)
+                throw new InvalidOperationException($"Invalid ExactTimeMaxIntegrationStepSeconds={configuredMaximum:G17}; expected (0, 0.5].");
+            if (idt > configuredMaximum)
+                idt = (float)configuredMaximum;
+
+            double target = Math.Min(nextSampleTime, meteorologicalWindowEnd);
+            double remaining = target - currentTime;
+            if (!(remaining > 0.0))
+            {
+                idt = 0f;
+                return;
+            }
+            if (idt > remaining)
+                idt = (float)remaining;
+            if (!(idt > 0f) || !float.IsFinite(idt))
+                throw new InvalidOperationException($"Invalid ExactTime particle step at t={currentTime:G17}, target={target:G17}.");
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static double AdvanceExactEventClock(double currentTime, float idt, double nextSampleTime, double meteorologicalWindowEnd)
+        {
+            double target = Math.Min(nextSampleTime, meteorologicalWindowEnd);
+            double advanced = currentTime + idt;
+            // idt is a float in the legacy solver; accept one sub-microsecond rounding
+            // interval, then snap the independent double event clock to the boundary.
+            double tolerance = Math.Max(1e-7, Math.Abs(target) * 1e-10);
+            if (advanced > target + tolerance)
+                throw new InvalidOperationException($"ExactTime particle clock crossed an event boundary: current={currentTime:G17}, idt={idt:G9}, target={target:G17}.");
+            if (advanced >= target - tolerance)
+                return target;
+            return advanced;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void SampleExactBoundaryIfDue(
+            ref double nextSampleTime,
+            double currentTime,
+            int depositionType,
+            float zCoordinate,
+            float terrainHeight,
+            double normalizedMass,
+            double xsi,
+            double eta)
+        {
+            if (!double.IsFinite(nextSampleTime))
+                return;
+            double tolerance = Math.Max(1e-8, Math.Abs(nextSampleTime) * 1e-11);
+            if (currentTime < nextSampleTime - tolerance)
+                return;
+            if (currentTime > nextSampleTime + tolerance)
+                throw new InvalidOperationException($"ExactTime sample {nextSampleTime:G17} was crossed by particle clock {currentTime:G17}.");
+
+            if (depositionType < Consts.DepoOnly)
+            {
+                ExactTimeSnapshotManager.RecordParticle(
+                    nextSampleTime,
+                    zCoordinate,
+                    terrainHeight,
+                    normalizedMass,
+                    xsi,
+                    eta);
+            }
+            nextSampleTime = EmissionEventScheduler.AdvanceSampleTime(nextSampleTime);
         }
 
         private static void DenseEnsureSpreadDirection(
@@ -1403,11 +1597,13 @@ namespace GRAL_2001
                 m_z = Program.RnGSeed.Seed2 + (uint)nteil * 2;
             }
 
+            bool persistTurbulenceForGasMode =
+                Program.GasBuoyancyMode == 0 ||
+                (Program.GasBuoyancyMode == 1 && Program.PersistParticleTurbulenceStateAcrossTaus);
             bool usePersistentContinuousTurbState =
-                Program.PersistParticleTurbulenceStateAcrossTaus &&
+                persistTurbulenceForGasMode &&
                 Program.ContinuousTraj &&
                 Program.ISTATIONAER == Consts.TransientMode &&
-                (Program.GasBuoyancyMode == 0 || Program.GasBuoyancyMode == 1) &&
                 Program.ParticleTurbInitialized != null &&
                 nteil > 0 &&
                 nteil < Program.ParticleTurbInitialized.Length;
@@ -1489,6 +1685,34 @@ namespace GRAL_2001
             }
 
             int SourceType = Program.SourceType[nteil]; // sourcetype
+            bool exactTimeEventMode = Program.ExactTimeEventModeEnabled;
+            double eventWindowStart = 0.0;
+            double eventWindowEnd = 0.0;
+            double eventCurrentTime = 0.0;
+            double eventNextSampleTime = double.PositiveInfinity;
+            if (exactTimeEventMode)
+            {
+                if (Program.ParticleReleaseTimeSeconds == null ||
+                    Program.ParticleClockSeconds == null ||
+                    Program.ParticleNextSampleTimeSeconds == null ||
+                    nteil >= Program.ParticleReleaseTimeSeconds.Length ||
+                    nteil >= Program.ParticleClockSeconds.Length ||
+                    nteil >= Program.ParticleNextSampleTimeSeconds.Length)
+                {
+                    throw new InvalidOperationException($"ExactTime particle clock arrays are unavailable for particle {nteil}.");
+                }
+
+                eventWindowStart = (Program.IWET - Program.SnapshotIWETBase) * Program.TAUS;
+                eventWindowEnd = eventWindowStart + Program.TAUS;
+                double releaseTime = Program.ParticleReleaseTimeSeconds[nteil];
+                if (releaseTime > eventWindowEnd + 1e-9)
+                    return; // this event has not yet been released in the current meteorological window
+
+                eventCurrentTime = Math.Max(eventWindowStart, Math.Max(releaseTime, Program.ParticleClockSeconds[nteil]));
+                eventNextSampleTime = Program.ParticleNextSampleTimeSeconds[nteil];
+                if (double.IsFinite(eventNextSampleTime) && eventNextSampleTime < eventCurrentTime - 1e-8)
+                    throw new InvalidOperationException($"Particle {nteil} has a stale ExactTime sample clock: next={eventNextSampleTime:G17}, current={eventCurrentTime:G17}.");
+            }
             float blh = Program.BdLayHeight;
             int IKOOAGRAL = Program.IKOOAGRAL;
             int JKOOAGRAL = Program.JKOOAGRAL;
@@ -1515,7 +1739,11 @@ namespace GRAL_2001
 
             //for transient simulations dispersion time needs to be equally distributed from zero to TAUS
             float tgesamt = Program.DispTimeSum;
-            if (ISTATIONAER == Consts.TransientMode && !restorePersistentContinuousTurbState) // 20260625 only newly released particles get random in-step lifetime
+            if (exactTimeEventMode)
+            {
+                tgesamt = (float)Math.Max(0.0, eventWindowEnd - eventCurrentTime);
+            }
+            else if (ISTATIONAER == Consts.TransientMode && !restorePersistentContinuousTurbState) // 20260625 only newly released particles get random in-step lifetime
             {
                 m_z = 36969 * (m_z & 65535) + (m_z >> 16);
                 m_w = 18000 * (m_w & 65535) + (m_w >> 16);
@@ -1944,6 +2172,35 @@ namespace GRAL_2001
                 AHintold = AHint;
             }
 
+            if (exactTimeEventMode)
+            {
+                // Boundary ordering is release first, then snapshot.  Therefore an event
+                // released exactly at t=n is present at its source position in frame n.
+                SampleExactBoundaryIfDue(
+                    ref eventNextSampleTime,
+                    eventCurrentTime,
+                    Deposition_type,
+                    zcoord_nteil,
+                    AHint,
+                    masse,
+                    xsi,
+                    eta);
+
+                if (eventCurrentTime >= eventWindowEnd - 1e-9)
+                {
+                    if (Deposition_type < Consts.DepoOnly)
+                        TransientConcentration.Conz5dZeitschleife(reflexion_flag, zcoord_nteil, AHint, masse, Area_cart, idt, xsi, eta, SG_nteil);
+                    Program.ParticleClockSeconds[nteil] = eventCurrentTime;
+                    Program.ParticleNextSampleTimeSeconds[nteil] = eventNextSampleTime;
+                    Program.Xcoord[nteil] = xcoord_nteil;
+                    Program.YCoord[nteil] = ycoord_nteil;
+                    Program.ZCoord[nteil] = zcoord_nteil;
+                    Program.ParticleMass[nteil] = masse;
+                    Program.Keep_EndOfStep++;
+                    return;
+                }
+            }
+
             int depo_reflection_counter = -5; // counter to ensure, a particle moves top to down
             bool TerrainStepAllowed = true;   //19.05.25 Ku: Flag, that one step is allowed
             int depo_events = 0; // deposition counter
@@ -2126,6 +2383,8 @@ namespace GRAL_2001
 
                     if (float.IsNaN(idt) || float.IsInfinity(idt)) idt = 0.1f;//20260202
                     idt = Math.Clamp(idt, 0.01F, 0.5F);
+                    if (exactTimeEventMode)
+                        ClampExactEventTimeStep(ref idt, eventCurrentTime, eventNextSampleTime, eventWindowEnd);
                 }
 
                 float dummyterm = curt - Program.Pow2(skew) / varw - varw2;
@@ -2136,7 +2395,10 @@ namespace GRAL_2001
 
                 float alpha = (0.3333F * dcurt - skew / (2 * varw) * (dskew - Program.C0z * eps) - varw * dvarw) / dummyterm;
                 //alpha needs to be bounded to keep algorithm stable
-                alpha = Math.Clamp(alpha, -0.1F, 0.1F); // 20260625 clamp must be assigned
+                if (!Program.Dense20260625CompatibilityMode)
+                {
+                    alpha = Math.Clamp(alpha, -0.1F, 0.1F);
+                }
 
                 float beta = (dskew - 2 * skew * alpha - Program.C0z * eps) / (2 * varw);
                 float gamma = dvarw - varw * alpha;
@@ -2153,7 +2415,10 @@ namespace GRAL_2001
                 m_w = 18000 * (m_w & 65535) + (m_w >> 16);
                 u_rg = (m_z << 16) + m_w;
                 zahl1 = MathF.Sqrt(-2F * MathF.Log(u1_rg)) * MathF.Sin(Pi2F * (u_rg + 1) * RNG_Const);
-                zahl1 = Math.Clamp(zahl1, -2, 2); // 20260625 clamp must be assigned
+                if (!Program.Dense20260625CompatibilityMode)
+                {
+                    zahl1 = Math.Clamp(zahl1, -2, 2);
+                }
                 float velz = acc * idt + MathF.Sqrt(Program.C0z * eps * idt) * zahl1 + velzold;
                 
                 //******************************************************************************************************************** OETTL, 31 AUG 2016
@@ -2188,11 +2453,17 @@ namespace GRAL_2001
 
                 if (ObLength >= 0)
                 {
-                    velz = Math.Clamp(velz, -3, 3); // 20260625 clamp must be assigned
+                    if (!Program.Dense20260625CompatibilityMode)
+                    {
+                        velz = Math.Clamp(velz, -3, 3);
+                    }
                 }
                 else
                 {
-                    velz = Math.Clamp(velz, -5, 5); // 20260625 clamp must be assigned
+                    if (!Program.Dense20260625CompatibilityMode)
+                    {
+                        velz = Math.Clamp(velz, -5, 5);
+                    }
                 }
 
 
@@ -2230,11 +2501,14 @@ namespace GRAL_2001
                                             Kenn_NTeil,
                                             xcoord_nteil,
                                             ycoord_nteil,
-                                            timestep_number,
-                                            nteil,
                                             Ustern,
                                             MathF.Sqrt(MathF.Max(0f, varw))); // 20260627 pass ambient turbulence scales for dense Ri/Fr diagnostics
-                    ApplyDenseTurbulenceSuppression(ref state, ref velz); // 20260627 optional dense-only vertical turbulence suppression
+                    ApplyDenseTurbulenceSuppression(
+                        ref state,
+                        ref velz,
+                        windge,
+                        Ustern,
+                        MathF.Sqrt(MathF.Max(0f, varw)));
                     //20260305dbg
                     if (Program.GasBuoyancyMode == 1 &&
                         nteil <= 3 &&
@@ -2396,8 +2670,13 @@ namespace GRAL_2001
                 }
 
                 //control dispersion time of particles
-                auszeit += idt;
-                if (ISTATIONAER == Consts.TransientMode)
+                if (!exactTimeEventMode || tunfak == Consts.ParticleIsNotAPortal)
+                {
+                    auszeit += idt;
+                    if (exactTimeEventMode)
+                        eventCurrentTime = AdvanceExactEventClock(eventCurrentTime, idt, eventNextSampleTime, eventWindowEnd);
+                }
+                if (ISTATIONAER == Consts.TransientMode && !exactTimeEventMode)
                 {
                     if (auszeit >= tgesamt)
                     {
@@ -2586,7 +2865,7 @@ namespace GRAL_2001
                     {
                         ref Program.DenseGasState st = ref Program.DenseStates[nteil];
                         DenseHorzRandomStep(ref st, UXint, UYint, idt, ref m_z, ref m_w, out denseRandX, out denseRandY);
-                        DenseDiagWriteParticle(timestep_number, nteil, ref st, PartHeightAboveTerrain, UXint, UYint, UZint);
+                    DenseDiagCaptureParticle(timestep_number, nteil, st, PartHeightAboveTerrain, UXint, UYint, UZint);
                     }
 
                     xcoord_nteil += idt * UXint + corx + volumeRandX + denseRandX;
@@ -2662,13 +2941,20 @@ namespace GRAL_2001
 
                     //maximum time step
                     idt = Program.GralDx / (tunpa + 0.05F) * 0.5F;
-                    idt = Math.Clamp(idt, 0.05F, 0.5F); // 20260625 clamp must be assigned
+                    if (!Program.Dense20260625CompatibilityMode)
+                    {
+                        idt = Math.Clamp(idt, 0.05F, 0.5F);
+                    }
+                    if (exactTimeEventMode)
+                        ClampExactEventTimeStep(ref idt, eventCurrentTime, eventNextSampleTime, eventWindowEnd);
 
                     //idt = (float)Math.Min(Program.GralDx / (tunpa + 0.05F) * 0.5F, 0.5);
                     float tunpao = tunpa;
 
                     //dispersion time of each particle
                     auszeit += idt;
+                    if (exactTimeEventMode)
+                        eventCurrentTime = AdvanceExactEventClock(eventCurrentTime, idt, eventNextSampleTime, eventWindowEnd);
 
                     //calculation of cross- and along-wind
                     float windpa = (float)(UXint * tuncos + UYint * tunsin);
@@ -2871,10 +3157,13 @@ namespace GRAL_2001
                     }
 
                     faktzeit = Program.FloatMax(faktzeit * geschwneu / (geschwalt + 0.001F), 0.001F);
-                    idt *= faktzeit;
-                    if (idt < 0.01)
+                    if (!exactTimeEventMode)
                     {
-                        idt = 0.01f; // 29.12.2017 Kuntner: avoid extremely low time-steps at extreme wind speeds
+                        idt *= faktzeit;
+                        if (idt < 0.01)
+                        {
+                            idt = 0.01f; // 29.12.2017 Kuntner: avoid extremely low time-steps at extreme wind speeds
+                        }
                     }
 
                     geschwalt = geschwneu;
@@ -3817,6 +4106,29 @@ namespace GRAL_2001
                         }
                     }
                 } // compute concentrations
+
+                if (exactTimeEventMode)
+                {
+                    // The sample is taken only after the complete numerical step, including
+                    // advection, turbulence, dense-gas terms, reflection, deposition and decay.
+                    SampleExactBoundaryIfDue(
+                        ref eventNextSampleTime,
+                        eventCurrentTime,
+                        Deposition_type,
+                        zcoord_nteil,
+                        AHint,
+                        masse,
+                        xsi,
+                        eta);
+
+                    if (eventCurrentTime >= eventWindowEnd - 1e-9)
+                    {
+                        if (Deposition_type < Consts.DepoOnly)
+                            TransientConcentration.Conz5dZeitschleife(reflexion_flag, zcoord_nteil, AHint, masse, Area_cart, idt, xsi, eta, SG_nteil);
+                        endOfStep = true;
+                        break;
+                    }
+                }
             } //END OF TIME-LOOP FOR PARTICLES
 
         if (!endOfStep)//20260114
@@ -3831,6 +4143,11 @@ namespace GRAL_2001
             Program.YCoord[nteil] = ycoord_nteil;
             Program.ZCoord[nteil] = zcoord_nteil;
             Program.ParticleMass[nteil] = masse;
+            if (exactTimeEventMode)
+            {
+                Program.ParticleClockSeconds[nteil] = eventCurrentTime;
+                Program.ParticleNextSampleTimeSeconds[nteil] = eventNextSampleTime;
+            }
             if (usePersistentContinuousTurbState)
             {
                 Program.SaveParticleTurbulenceState(nteil, velxold, velyold, velzold, m_w, m_z, auszeit);
@@ -3959,6 +4276,11 @@ namespace GRAL_2001
                 }
             }
             Program.Remove_Other++;//20260114
+            if (exactTimeEventMode)
+            {
+                Program.ParticleClockSeconds[nteil] = eventCurrentTime;
+                Program.ParticleNextSampleTimeSeconds[nteil] = eventNextSampleTime;
+            }
             Program.ParticleSource[nteil] = 0;//20260113
             Program.ParticleMass[nteil] = 0;//20260113
             if (usePersistentContinuousTurbState)

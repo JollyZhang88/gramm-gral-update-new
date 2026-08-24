@@ -50,11 +50,12 @@ namespace GRAL_2001
         /// <param name="k">z grid position within the transient concentration grid</param>
         /// <param name="SG">Source group</param>
         /// <param name="TransConcentration">Concentration of the transient concentration cell [i][j][k]</param>
+        /// <param name="diagnosticCellId">Stable zero-based transient-cell index used only for diagnostic record ordering</param>
         /// <remarks>
         /// This class is the particle driver for particles, released by the transient grid in the transient GRAL mode
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public static void Calculate(int i, int j, int k, int SG, float TransConcentration)
+        public static void Calculate(int i, int j, int k, int SG, float TransConcentration, int diagnosticCellId)
         {
             double Vol_ratio = Program.DXK * Program.DYK * Program.DZK_Trans[k] / Program.GridVolume; // volume of this transient grid cell
             double masse = TransConcentration * Vol_ratio / Program.TAUS;     //mass related to the concentration grid
@@ -66,7 +67,10 @@ namespace GRAL_2001
 
             if (transParticlesSplit <= 1)
             {
-                ParticleDriver(i, j, k, SG, TransConcentration);
+                ParticleDriver(
+                    i, j, k, SG, TransConcentration,
+                    DenseDiagnosticParticleId(diagnosticCellId, k, SG),
+                    0);
             }
             else
             {
@@ -74,9 +78,25 @@ namespace GRAL_2001
                 float transConcSplit = TransConcentration / transParticlesSplit;
                 for (int p = 0; p < transParticlesSplit; p++)
                 {
-                    ParticleDriver(i, j, k, SG, transConcSplit);
+                    ParticleDriver(
+                        i, j, k, SG, transConcSplit,
+                        DenseDiagnosticParticleId(diagnosticCellId, k, SG),
+                        p);
                 }
             }
+        }
+
+        private static long DenseDiagnosticParticleId(
+            int diagnosticCellId,
+            int k,
+            int sourceGroup)
+        {
+            long verticalCount = Math.Max(1, Program.NKK_Transient);
+            long sourceGroupCount = Math.Max(1, Program.SourceGroups.Count);
+            long cellId = Math.Max(0, diagnosticCellId);
+            long verticalId = Math.Max(0, k - 1);
+            long groupId = Math.Max(0, sourceGroup);
+            return ((cellId * verticalCount + verticalId) * sourceGroupCount + groupId) + 1;
         }
 
         /// <summary>
@@ -88,7 +108,14 @@ namespace GRAL_2001
         /// <param name="SG">Source group</param>
         /// <param name="TransConcentration">Concentration of the transient concentration cell [i][j][k]</param>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private static void ParticleDriver(int i, int j, int k, int SG, float TransConcentration)
+        private static void ParticleDriver(
+            int i,
+            int j,
+            int k,
+            int SG,
+            float TransConcentration,
+            long diagnosticParticleId,
+            int diagnosticSubParticleId)
         {
             //random number generator seeds
             int rnd = (Environment.TickCount + i + j) & Int32.MaxValue;
@@ -467,7 +494,10 @@ namespace GRAL_2001
                     idt = idtt;
                 }
 
-                idt = Math.Clamp(idt, 0.1F, 4F); // 20260625 clamp must be assigned
+                if (!Program.Dense20260625CompatibilityMode)
+                {
+                    idt = Math.Clamp(idt, 0.1F, 4F);
+                }
 
                 //control dispersion time of particles
                 auszeit += idt;
@@ -486,7 +516,10 @@ namespace GRAL_2001
 
                 float alpha = (0.3333F * dcurt - skew / (2 * varw) * (dskew - Program.C0z * eps) - varw * dvarw) / dummyterm;
                 //alpha needs to be bounded to keep algorithm stable
-                alpha = Math.Clamp(alpha, -0.1F, 0.1F); // 20260625 clamp must be assigned
+                if (!Program.Dense20260625CompatibilityMode)
+                {
+                    alpha = Math.Clamp(alpha, -0.1F, 0.1F);
+                }
 
                 float beta = (dskew - 2 * skew * alpha - Program.C0z * eps) / (2 * varw);
 
@@ -505,7 +538,10 @@ namespace GRAL_2001
                 u_rg = (m_z << 16) + m_w;
                 zahl1 = MathF.Sqrt(-2F * MathF.Log(u1_rg)) * MathF.Sin(Pi2F * (u_rg + 1) * RNG_Const);
                 ////float zahl1 = (float)SimpleRNG.GetNormal();
-                zahl1 = Math.Clamp(zahl1, -2, 2); // 20260625 clamp must be assigned
+                if (!Program.Dense20260625CompatibilityMode)
+                {
+                    zahl1 = Math.Clamp(zahl1, -2, 2);
+                }
                 float velz = acc * idt + MathF.Sqrt(Program.C0z * eps * idt) * zahl1 + velzold;
 
                 //******************************************************************************************************************** OETTL, 31 AUG 2016
@@ -540,16 +576,36 @@ namespace GRAL_2001
 
                 if (ObLength >= 0)
                 {
-                    velz = Math.Clamp(velz, -3, 3); // 20260625 clamp must be assigned
+                    if (!Program.Dense20260625CompatibilityMode)
+                    {
+                        velz = Math.Clamp(velz, -3, 3);
+                    }
                 }
                 else
                 {
-                    velz = Math.Clamp(velz, -5, 5); // 20260625 clamp must be assigned
+                    if (!Program.Dense20260625CompatibilityMode)
+                    {
+                        velz = Math.Clamp(velz, -5, 5);
+                    }
                 }
 
-                if (Program.GasBuoyancyMode == 1)
+                if (Program.GasBuoyancyMode == 1 && Program.UseDenseTurbulenceSuppression)
                 {
-                    Zeitschleife.ApplyDenseTurbulenceSuppression(ref state, ref velz); // 20260627 optional dense-only vertical turbulence suppression
+                    float rhoAirForSuppression = Zeitschleife.DenseRhoAir();
+                    Zeitschleife.DenseColumnSample(
+                        FFCellX,
+                        FFCellY,
+                        rhoAirForSuppression,
+                        out state.HbulkLocal,
+                        out state.RhoBulkLocal,
+                        out state.BbulkLocal,
+                        out state.ColumnCount);
+                    Zeitschleife.ApplyDenseTurbulenceSuppression(
+                        ref state,
+                        ref velz,
+                        windge,
+                        Ustern,
+                        MathF.Sqrt(MathF.Max(0f, varw)));
                 }
 
                 zcoord_nteil += (velz + UZint) * idt;
@@ -679,8 +735,6 @@ namespace GRAL_2001
                                                        0,
                                                        xcoord_nteil,
                                                        ycoord_nteil,
-                                                       timestep_number,
-                                                       -1,
                                                        Ustern,
                                                        MathF.Sqrt(MathF.Max(0f, varw))); // 20260627 pass ambient turbulence scales for dense Ri/Fr diagnostics
                 }
@@ -692,7 +746,15 @@ namespace GRAL_2001
                 if (Program.GasBuoyancyMode == 1)
                 {
                     Zeitschleife.DenseHorzRandomStep(ref state, UXint, UYint, idt, ref m_z, ref m_w, out denseRandX, out denseRandY);
-                    Zeitschleife.DenseDiagWriteParticle(timestep_number, -1, ref state, PartHeightAboveTerrain, UXint, UYint, UZint);
+                    Zeitschleife.DenseDiagCaptureParticle(
+                        timestep_number,
+                        diagnosticParticleId,
+                        state,
+                        PartHeightAboveTerrain,
+                        UXint,
+                        UYint,
+                        UZint,
+                        diagnosticSubParticleId);
                 }
 
                 xcoord_nteil += idt * UXint + corx + denseRandX;

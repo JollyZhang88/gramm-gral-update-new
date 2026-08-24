@@ -73,7 +73,13 @@ namespace GRAL_2001
                 for (int isrc = 1; isrc <= Program.VS_Count; isrc++)
                 {
                     bool releaseNow;
-                    if (Program.VS_Instant[isrc])
+                    if (Program.ExactTimeEventModeEnabled)
+                    {
+                        // Event particles are all geometrically initialized once.  Their
+                        // physical activation is controlled later by release_time_s.
+                        releaseNow = true;
+                    }
+                    else if (Program.VS_Instant[isrc])
                     {
                         releaseNow = (!Program.VS_Released[isrc]) && (tNowS >= Program.VS_ReleaseTimeS[isrc]);
                         if (releaseNow)

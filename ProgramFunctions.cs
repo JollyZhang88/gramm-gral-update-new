@@ -1108,31 +1108,47 @@ namespace GRAL_2001
                     int remainingWorkItems = Program.pOptions.MaxDegreeOfParallelism;
                     int nextIteration = inclusiveLowerBound;
                     int percent10 = Math.Max(1, (int)((exclusiveUpperBound - inclusiveLowerBound) * 0.1F)); //20260521
+                    int stopWorkers = 0;
+                    Exception workerException = null;
 
                     // Create each of the work items up to MaxDegreeOfParallelism
                     for (int p = 0; p < Program.pOptions.MaxDegreeOfParallelism; p++)
                     {
                         ThreadPool.QueueUserWorkItem(delegate
                         {
-                            int index;
-                            while ((index = Interlocked.Increment(ref nextIteration) - 1) < exclusiveUpperBound)
+                            try
                             {
-                                // start the particle driver for the particle No. index
-                                Zeitschleife.Calculate(index);
-                                // show progress bar
-                                if (index % percent10 == 0 && index > 0)
+                                int index;
+                                while (Volatile.Read(ref stopWorkers) == 0 &&
+                                       (index = Interlocked.Increment(ref nextIteration) - 1) < exclusiveUpperBound)
                                 {
-                                    Console.Write("I");
+                                    // start the particle driver for the particle No. index
+                                    Zeitschleife.Calculate(index);
+                                    // show progress bar
+                                    if (index % percent10 == 0 && index > 0)
+                                    {
+                                        Console.Write("I");
+                                    }
                                 }
                             }
-                            if (Interlocked.Decrement(ref remainingWorkItems) == 0)
+                            catch (Exception ex)
                             {
-                                manResetEvent.Set();
+                                Interlocked.CompareExchange(ref workerException, ex, null);
+                                Volatile.Write(ref stopWorkers, 1);
+                            }
+                            finally
+                            {
+                                if (Interlocked.Decrement(ref remainingWorkItems) == 0)
+                                {
+                                    manResetEvent.Set();
+                                }
                             }
                         });
                     }
                     // Wait for all threads to complete
                     manResetEvent.WaitOne();
+                    if (workerException != null)
+                        throw new AggregateException("A deterministic particle worker failed.", workerException);
                 }
             }
             else
@@ -1178,6 +1194,8 @@ namespace GRAL_2001
                 Console.Write("I");
                 Console.WriteLine();
             }
+
+            ExactTimeSnapshotManager.FlushThreadBuffers();
         }
 
         /// <summary>
@@ -1224,7 +1242,8 @@ namespace GRAL_2001
                                             if (Program.TransientMemoryConcentrationIsActive(Program.Conz4d[i][j][k][IQ], true)) // 20260625 honor disabled cutoff and log filtered tail
                                             {
                                                 // start the particle driver for the cell [i,j], height k, source group IQ
-                                                ZeitschleifeNonSteadyState.Calculate(i, j, k, IQ, Program.Conz4d[i][j][k][IQ]);
+                                                ZeitschleifeNonSteadyState.Calculate(
+                                                    i, j, k, IQ, Program.Conz4d[i][j][k][IQ], index);
                                             }
                                         }
                                     }
@@ -1289,7 +1308,8 @@ namespace GRAL_2001
                         {
                             if (TransientMemoryConcentrationIsActive(Conz4d[i][j][k][IQ], true)) // 20260625 honor disabled cutoff and log filtered tail
                             {
-                                ZeitschleifeNonSteadyState.Calculate(i, j, k, IQ, Conz4d[i][j][k][IQ]);
+                                ZeitschleifeNonSteadyState.Calculate(
+                                    i, j, k, IQ, Conz4d[i][j][k][IQ], cell);
                             }
                         }
                     }
