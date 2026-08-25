@@ -1100,6 +1100,11 @@ namespace GRAL_2001
         private static void ParallelParticleDriver(int inclusiveLowerBound, int exclusiveUpperBound)
         {
             Console.WriteLine($"[INFO] MaxDegreeOfParallelism={Program.pOptions.MaxDegreeOfParallelism}");//20251222 1709
+            if (Program.DenseColumnCouplingMode == Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous)
+            {
+                DenseColumnRuntime.AdvanceSynchronizedWindow(inclusiveLowerBound, exclusiveUpperBound);
+                return;
+            }
             if (Program.UseFixedRndSeedVal)
             {
                 // Custom ligthweight parallel loop for the release of particles from all sources

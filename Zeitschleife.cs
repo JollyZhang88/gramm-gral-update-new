@@ -935,6 +935,22 @@ namespace GRAL_2001
             if (Program.GasBuoyancyMode == 0) return;
             if (!(dt > 0f)) return;
 
+            // In synchronized mode Neutral is a terminal dense-gas phase: it must
+            // neither read the published collective column nor retain a previous
+            // dense spreading perturbation.  Keep the legacy branch untouched so
+            // existing informal cases retain their historical behaviour.
+            if (Program.DenseColumnCouplingMode == Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous &&
+                state.phase == Program.DensePhase.Neutral)
+            {
+                state.spreadActive = false;
+                state.passiveDecayActive = false;
+                state.up = 0f;
+                state.vp = 0f;
+                state.wp = 0f;
+                state.Ug = 0f;
+                return;
+            }
+
             state.dbgDt = dt;
             state.dbgWind = windSpeed;
 
@@ -1409,6 +1425,17 @@ namespace GRAL_2001
             bbulk = MathF.Max(0f, (rhobulk - rhoAir) / MathF.Max(1e-6f, rhoAir));
         }
 
+        private static void AccumulateDeposition(int i, int j, int sourceGroup, double value)
+        {
+            if (DenseColumnDeterministicReduction.TryAddDeposition(i, j, sourceGroup, value))
+                return;
+            double[] deposition = Program.Depo_conz[i][j];
+            lock (deposition)
+            {
+                deposition[sourceGroup] += value;
+            }
+        }
+
         internal static float DenseRhoAir()
         {
             return 1.2041f * (273.15f / MathF.Max(200f, Program.AmbientTempK));
@@ -1468,6 +1495,8 @@ namespace GRAL_2001
                 idt = (float)configuredMaximum;
 
             double target = Math.Min(nextSampleTime, meteorologicalWindowEnd);
+            if (Program.DenseColumnCouplingMode == Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous)
+                target = Math.Min(target, Program.DenseColumnSynchronizedTargetTimeSeconds);
             double remaining = target - currentTime;
             if (!(remaining > 0.0))
             {
@@ -1484,6 +1513,8 @@ namespace GRAL_2001
         internal static double AdvanceExactEventClock(double currentTime, float idt, double nextSampleTime, double meteorologicalWindowEnd)
         {
             double target = Math.Min(nextSampleTime, meteorologicalWindowEnd);
+            if (Program.DenseColumnCouplingMode == Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous)
+                target = Math.Min(target, Program.DenseColumnSynchronizedTargetTimeSeconds);
             double advanced = currentTime + idt;
             // idt is a float in the legacy solver; accept one sub-microsecond rounding
             // interval, then snap the independent double event clock to the boundary.
@@ -1586,6 +1617,103 @@ namespace GRAL_2001
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public static void Calculate(int nteil)
         {
+            using IEnumerator<ParticleStepSignal> enumerator = CalculateParticleSteps(nteil).GetEnumerator();
+            while (enumerator.MoveNext())
+            {
+                // Legacy execution consumes the coroutine without suspension.  The
+                // synchronized driver owns and advances the same enumerator explicitly.
+            }
+        }
+
+        internal static ParticleIntegrationState InitializeParticleState(int nteil)
+        {
+            return new ParticleIntegrationState(nteil, CalculateParticleSteps(nteil).GetEnumerator());
+        }
+
+        private static void PublishSynchronizedParticleState(
+            int nteil,
+            double x,
+            double y,
+            float z,
+            double mass,
+            double clock,
+            double nextSample,
+            float velocityX,
+            float velocityY,
+            float velocityZ,
+            uint rngW,
+            uint rngZ,
+            float age,
+            bool persistTurbulence)
+        {
+            Program.Xcoord[nteil] = x;
+            Program.YCoord[nteil] = y;
+            Program.ZCoord[nteil] = z;
+            Program.ParticleMass[nteil] = mass;
+            Program.ParticleClockSeconds[nteil] = clock;
+            Program.ParticleNextSampleTimeSeconds[nteil] = nextSample;
+            if (persistTurbulence)
+            {
+                Program.ParticleVelX[nteil] = velocityX;
+                Program.ParticleVelY[nteil] = velocityY;
+                Program.ParticleVelZ[nteil] = velocityZ;
+                Program.ParticleRngW[nteil] = rngW;
+                Program.ParticleRngZ[nteil] = rngZ;
+                Program.ParticleAgeSeconds[nteil] = MathF.Max(0f, age);
+                Program.ParticleTurbInitialized[nteil] = true;
+            }
+        }
+
+        private static void SubmitReceptorConcentrations(double[] receptorConcentration, int sourceGroup)
+        {
+            if (!Program.ReceptorsAvailable || receptorConcentration == null)
+                return;
+
+            for (int receptor = 1; receptor < receptorConcentration.Length; receptor++)
+            {
+                double concentration = receptorConcentration[receptor];
+                if (!(concentration > 0.0))
+                    continue;
+
+                if (!DenseColumnDeterministicReduction.TryAddReceptor(receptor, sourceGroup, concentration))
+                {
+                    double[] sharedConcentration = Program.ReceptorConc[receptor];
+                    lock (sharedConcentration)
+                    {
+                        sharedConcentration[sourceGroup] += concentration;
+                    }
+                }
+
+                if (!DenseColumnDeterministicReduction.TryMaximumReceptor(receptor, sourceGroup, concentration) &&
+                    concentration > Program.ReceptorParticleMaxConc[receptor][sourceGroup])
+                {
+                    Interlocked.Exchange(ref Program.ReceptorParticleMaxConc[receptor][sourceGroup], concentration);
+                }
+            }
+        }
+
+        private static void IncrementReflectionLogBucket(int bucket)
+        {
+            if (DenseColumnDeterministicReduction.TryIncrementLogReflections(bucket))
+                return;
+            lock (Program.LogReflexions.SyncRoot)
+            {
+                Program.LogReflexions[bucket]++;
+            }
+        }
+
+        private static void IncrementTimestepLogBucket(int bucket)
+        {
+            if (DenseColumnDeterministicReduction.TryIncrementLogTimesteps(bucket))
+                return;
+            lock (Program.Log_Timesteps.SyncRoot)
+            {
+                Program.Log_Timesteps[bucket]++;
+            }
+        }
+
+        private static IEnumerable<ParticleStepSignal> CalculateParticleSteps(int nteil)
+        {
             bool endOfStep = false;//20260113
             //random number generator seeds
             int rnd = (Environment.TickCount + nteil) & Int32.MaxValue;
@@ -1681,11 +1809,13 @@ namespace GRAL_2001
             int Kenn_NTeil = Program.ParticleSource[nteil];       // number of source
             if (Kenn_NTeil == 0)
             {
-                return;
+                yield break;
             }
 
             int SourceType = Program.SourceType[nteil]; // sourcetype
             bool exactTimeEventMode = Program.ExactTimeEventModeEnabled;
+            bool synchronizedInstantaneous = exactTimeEventMode &&
+                Program.DenseColumnCouplingMode == Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous;
             double eventWindowStart = 0.0;
             double eventWindowEnd = 0.0;
             double eventCurrentTime = 0.0;
@@ -1702,14 +1832,20 @@ namespace GRAL_2001
                     throw new InvalidOperationException($"ExactTime particle clock arrays are unavailable for particle {nteil}.");
                 }
 
-                eventWindowStart = (Program.IWET - Program.SnapshotIWETBase) * Program.TAUS;
-                eventWindowEnd = eventWindowStart + Program.TAUS;
+                eventWindowStart = synchronizedInstantaneous
+                    ? 0.0
+                    : (Program.IWET - Program.SnapshotIWETBase) * Program.TAUS;
+                eventWindowEnd = synchronizedInstantaneous
+                    ? Program.DenseColumnTotalSimulationSeconds
+                    : eventWindowStart + Program.TAUS;
                 double releaseTime = Program.ParticleReleaseTimeSeconds[nteil];
                 if (releaseTime > eventWindowEnd + 1e-9)
-                    return; // this event has not yet been released in the current meteorological window
+                    yield break; // this event has not yet been released in the simulation
 
                 eventCurrentTime = Math.Max(eventWindowStart, Math.Max(releaseTime, Program.ParticleClockSeconds[nteil]));
                 eventNextSampleTime = Program.ParticleNextSampleTimeSeconds[nteil];
+                if (synchronizedInstantaneous)
+                    eventNextSampleTime = double.PositiveInfinity; // coordinator records immutable frames after column publication
                 if (double.IsFinite(eventNextSampleTime) && eventNextSampleTime < eventCurrentTime - 1e-8)
                     throw new InvalidOperationException($"Particle {nteil} has a stale ExactTime sample clock: next={eventNextSampleTime:G17}, current={eventCurrentTime:G17}.");
             }
@@ -1717,8 +1853,8 @@ namespace GRAL_2001
             int IKOOAGRAL = Program.IKOOAGRAL;
             int JKOOAGRAL = Program.JKOOAGRAL;
 
-            Span<int> kko = new int[Program.NS];
-            Span<double> ReceptorConcentration = new double[Program.ReceptorNumber + 1];
+            int[] kko = new int[Program.NS];
+            double[] ReceptorConcentration = new double[Program.ReceptorNumber + 1];
 
             int reflexion_flag = Consts.ParticleNotReflected;
             int ISTATISTIK = Program.IStatistics;
@@ -1774,16 +1910,19 @@ namespace GRAL_2001
 
                     if (masse <= 0)
                     {
-                        Program.Remove_MassZero++;//20260125
+                        DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveMassZero, ref Program.Remove_MassZero);//20260125
                         goto REMOVE_PARTICLE;
                     }
                 }
                 //try
                 if (Deposition_type < Consts.DepoOnly) // compute concentrations for this particle
                 {
-                    lock (Program.EmissionPerSG)
+                    if (!DenseColumnDeterministicReduction.TryAddEmissionPerSourceGroup(SG_nteil, masse))
                     {
-                        Program.EmissionPerSG[SG_nteil] += masse;
+                        lock (Program.EmissionPerSG)
+                        {
+                            Program.EmissionPerSG[SG_nteil] += masse;
+                        }
                     }
                 }
                 //catch{}
@@ -1833,7 +1972,7 @@ namespace GRAL_2001
                         $"EtaMin={Program.EtaMinGral} EtaMax={Program.EtaMaxGral}"
                     );
                 }                
-                Program.Remove_OutDomain++;//20260114
+                DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveOutDomain, ref Program.Remove_OutDomain);//20260114
                 goto REMOVE_PARTICLE;
             }
 
@@ -2176,19 +2315,30 @@ namespace GRAL_2001
             {
                 // Boundary ordering is release first, then snapshot.  Therefore an event
                 // released exactly at t=n is present at its source position in frame n.
-                SampleExactBoundaryIfDue(
-                    ref eventNextSampleTime,
-                    eventCurrentTime,
-                    Deposition_type,
-                    zcoord_nteil,
-                    AHint,
-                    masse,
-                    xsi,
-                    eta);
+                if (!synchronizedInstantaneous)
+                {
+                    SampleExactBoundaryIfDue(
+                        ref eventNextSampleTime,
+                        eventCurrentTime,
+                        Deposition_type,
+                        zcoord_nteil,
+                        AHint,
+                        masse,
+                        xsi,
+                        eta);
+                }
+
+                if (synchronizedInstantaneous)
+                {
+                    PublishSynchronizedParticleState(nteil, xcoord_nteil, ycoord_nteil, zcoord_nteil,
+                        masse, eventCurrentTime, eventNextSampleTime, velxold, velyold, velzold,
+                        m_w, m_z, auszeit, true);
+                    yield return new ParticleStepSignal(nteil, eventCurrentTime, masse > 0.0, true);
+                }
 
                 if (eventCurrentTime >= eventWindowEnd - 1e-9)
                 {
-                    if (Deposition_type < Consts.DepoOnly)
+                    if (Deposition_type < Consts.DepoOnly && !synchronizedInstantaneous)
                         TransientConcentration.Conz5dZeitschleife(reflexion_flag, zcoord_nteil, AHint, masse, Area_cart, idt, xsi, eta, SG_nteil);
                     Program.ParticleClockSeconds[nteil] = eventCurrentTime;
                     Program.ParticleNextSampleTimeSeconds[nteil] = eventNextSampleTime;
@@ -2196,8 +2346,8 @@ namespace GRAL_2001
                     Program.YCoord[nteil] = ycoord_nteil;
                     Program.ZCoord[nteil] = zcoord_nteil;
                     Program.ParticleMass[nteil] = masse;
-                    Program.Keep_EndOfStep++;
-                    return;
+                    DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.KeepEndOfStep, ref Program.Keep_EndOfStep);
+                    yield break;
                 }
             }
 
@@ -2214,6 +2364,8 @@ namespace GRAL_2001
         MOVE_FORWARD:
             while (timestep_number <= Max_Loops)
             {
+                if (synchronizedInstantaneous)
+                    blh = Program.BdLayHeight;
                 ++timestep_number;
                 double xcoord_nteil_Prev = xcoord_nteil;
                 double ycoord_nteil_Prev = ycoord_nteil;
@@ -2226,7 +2378,7 @@ namespace GRAL_2001
                 {
                     if ((Program.TUN_ENTR[FFCellX][FFCellY] == 1) && (PartHeightAboveTerrain <= 5))
                     {
-                        Program.Remove_Tunnel++; // 涓存椂璁℃暟锛歍unnelEntr-20260114
+                        DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveTunnel, ref Program.Remove_Tunnel); // 涓存椂璁℃暟锛歍unnelEntr-20260114
                         goto REMOVE_PARTICLE;
                     }
                 }
@@ -2247,7 +2399,7 @@ namespace GRAL_2001
                     ground_hit_events++; // ground-hit counter
                     if (Program.ContinuousTraj) // keep particle in continuous trajectory mode
                     {
-                        Program.Keep_Ground++;
+                        DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.KeepGround, ref Program.Keep_Ground);
                         if (Program.Keep_Ground < 5)
                         {
                             System.Console.WriteLine($"[DBG] KEEP_GROUND z={zcoord_nteil} AHint={AHint}");
@@ -2259,19 +2411,20 @@ namespace GRAL_2001
                         if (Program.GasBuoyancyMode == 1 && Program.DenseStates != null &&
                             nteil > 0 && nteil < Program.DenseStates.Length)
                         {
-                            ref Program.DenseGasState st = ref Program.DenseStates[nteil];
+                            Program.DenseGasState st = Program.DenseStates[nteil];
                             st.hitGroundOnce = true;
                             if (st.phase != Program.DensePhase.Neutral)
                             {
                                 st.phase = Program.DensePhase.GroundSpread;
                             }
+                            Program.DenseStates[nteil] = st;
                         }
 
                         reflexion_flag = Consts.ParticleReflected;
                     }
                     else
                     {
-                        Program.Remove_Ground++;
+                        DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveGround, ref Program.Remove_Ground);
                         goto REMOVE_PARTICLE;
                     }
                 }
@@ -2474,11 +2627,36 @@ namespace GRAL_2001
                     float uxBefore = UXint;//20260308dbg
                     float uyBefore = UYint;//20260308dbg
                     float uzBefore = UZint;
-                    ref Program.DenseGasState state = ref Program.DenseStates[nteil];
-                    // update column bulk using current particle state at this idt
+                    Program.DenseGasState state = Program.DenseStates[nteil];
                     float rhoAirLocal = DenseRhoAir();
-                    DenseColumnAccumulate(FFCellX, FFCellY, MathF.Max(0f, PartHeightAboveTerrain), state.rhoBulk, rhoAirLocal, masse * idt); // 20260625 mass-time weighted dense column
-                    DenseColumnSample(FFCellX, FFCellY, rhoAirLocal, out float hLocal, out float rhoLocal, out float bLocal, out int cLocal);
+                    float hLocal;
+                    float rhoLocal;
+                    float bLocal;
+                    int cLocal;
+                    if (synchronizedInstantaneous)
+                    {
+                        DenseColumnValue publishedColumn = DenseColumnRuntime.SamplePublishedColumn(FFCellX, FFCellY, rhoAirLocal);
+                        Program.DenseGasState routingState = state;
+                        if (routingState.phase != Program.DensePhase.Neutral &&
+                            (routingState.hitGroundOnce || PartHeightAboveTerrain <= Program.DenseGroundEps))
+                            routingState.phase = Program.DensePhase.GroundSpread;
+                        DenseColumnPhysicsInputs denseInputs = DenseColumnRuntime.ResolvePhysicsInputs(routingState, publishedColumn, rhoAirLocal);
+                        hLocal = denseInputs.H;
+                        rhoLocal = denseInputs.RhoBulk;
+                        bLocal = denseInputs.BuoyancyExcess;
+                        cLocal = denseInputs.UsesCollectiveColumn && !denseInputs.UsedLocalFallback
+                            ? denseInputs.ParticleCount
+                            : 0;
+                    }
+                    else
+                    {
+                        // LegacyOnline intentionally preserves the historical online
+                        // mass-time accumulation and lock-order dependence.
+                        DenseColumnAccumulate(FFCellX, FFCellY, MathF.Max(0f, PartHeightAboveTerrain),
+                            state.rhoBulk, rhoAirLocal, masse * idt);
+                        DenseColumnSample(FFCellX, FFCellY, rhoAirLocal,
+                            out hLocal, out rhoLocal, out bLocal, out cLocal);
+                    }
 
                     state.HbulkLocal = hLocal;
                     state.RhoBulkLocal = rhoLocal;
@@ -2550,6 +2728,7 @@ namespace GRAL_2001
                         float uzAfter = UZint;
                         //Console.WriteLine($"[DBG] UZint delta={uzAfter - uzBefore:F6} before={uzBefore:F6} after={uzAfter:F6} velz={velz:F6} sum={velz + UZint:F6} dz={idt * (velz + UZint):F6}");
                     }
+                    Program.DenseStates[nteil] = state;
                 }
 
                 bool denseActive = Program.GasBuoyancyMode == 1 && Program.DenseStates != null &&
@@ -2744,7 +2923,7 @@ namespace GRAL_2001
                 //remove particles above maximum orography
                 if (zcoord_nteil >= Program.ModelTopHeight)
                 {
-                    Program.Remove_Top++;//20260114
+                    DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveTop, ref Program.Remove_Top);//20260114
                     goto REMOVE_PARTICLE;
                 }
 
@@ -2863,9 +3042,10 @@ namespace GRAL_2001
                         nteil > 0 &&
                         nteil < Program.DenseStates.Length)
                     {
-                        ref Program.DenseGasState st = ref Program.DenseStates[nteil];
+                        Program.DenseGasState st = Program.DenseStates[nteil];
                         DenseHorzRandomStep(ref st, UXint, UYint, idt, ref m_z, ref m_w, out denseRandX, out denseRandY);
-                    DenseDiagCaptureParticle(timestep_number, nteil, st, PartHeightAboveTerrain, UXint, UYint, UZint);
+                        DenseDiagCaptureParticle(timestep_number, nteil, st, PartHeightAboveTerrain, UXint, UYint, UZint);
+                        Program.DenseStates[nteil] = st;
                     }
 
                     xcoord_nteil += idt * UXint + corx + volumeRandX + denseRandX;
@@ -3080,7 +3260,7 @@ namespace GRAL_2001
                                 $"EtaMin={Program.EtaMinGral} EtaMax={Program.EtaMaxGral}"
                             );
                         }  
-                        Program.Remove_OutDomain++;//20260114
+                        DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveOutDomain, ref Program.Remove_OutDomain);//20260114
                         goto REMOVE_PARTICLE;
                     }
 
@@ -3122,7 +3302,7 @@ namespace GRAL_2001
                             {
                                 System.Console.WriteLine($"[DBG] FFCell drop x={xcoord_nteil:F1} y={ycoord_nteil:F1} FFCellX={FFCellX} FFCellY={FFCellY} NII={Program.NII} NJJ={Program.NJJ}");
                             }
-                            Program.Remove_FFCell++; // 涓存椂璁℃暟-20260114
+                            DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveFFCell, ref Program.Remove_FFCell); // 涓存椂璁℃暟-20260114
                             goto REMOVE_PARTICLE;
                         }
 
@@ -3135,7 +3315,7 @@ namespace GRAL_2001
                     //remove particles above maximum orography
                     if (zcoord_nteil >= Program.ModelTopHeight)
                     {
-                        Program.Remove_Top++;//20260114
+                        DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveTop, ref Program.Remove_Top);//20260114
                         goto REMOVE_PARTICLE;
                     }
 
@@ -3173,7 +3353,7 @@ namespace GRAL_2001
                     {
                         if (zcoord_nteil >= Program.ModelTopHeight)
                         {
-                            Program.Remove_Top++;//20260114
+                            DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveTop, ref Program.Remove_Top);//20260114
                             goto REMOVE_PARTICLE;
                         }
                         //if (zcoord_nteil >= Program.AHMAX + 290)
@@ -3198,13 +3378,9 @@ namespace GRAL_2001
                                     float Pd1 = Pd(varw, vsed, vdep, Deposition_type, FFCellX, FFCellY);
                                     int ik = (int)(xsi * ConcGridXRez) + 1;
                                     int jk = (int)(eta * ConcGridYRez) + 1;
-                                    double[] depo_L = Program.Depo_conz[ik][jk];
                                     double conc = masse * Pd1 * area_rez_fac;
-                                    lock (depo_L)
-                                    {
-                                        depo_L[SG_nteil] += conc;
-                                        depo_events++;//20251223 娌夐檷绱姞
-                                    }
+                                    AccumulateDeposition(ik, jk, SG_nteil, conc);
+                                    depo_events++;//20251223 娌夐檷绱姞
                                     masse -= masse * Pd1;
                                     depo_reflection_counter = -2; // block deposition 1 for 1 timestep
                                     
@@ -3216,7 +3392,7 @@ namespace GRAL_2001
                                     {
                                         if (masse <= 0)
                                         {
-                                            Program.Remove_MassZero++;//20260114
+                                            DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveMassZero, ref Program.Remove_MassZero);//20260114
                                             goto REMOVE_PARTICLE;
                                         }
                                     }
@@ -3275,13 +3451,9 @@ namespace GRAL_2001
                                 float Pd1 = Pd(varw, vsed, vdep, Deposition_type, FFCellX, FFCellY);
                                 int ik = (int)(xsi * ConcGridXRez) + 1;
                                 int jk = (int)(eta * ConcGridYRez) + 1;
-                                double[] depo_L = Program.Depo_conz[ik][jk];
                                 double conc = masse * Pd1 * area_rez_fac;
-                                lock (depo_L)
-                                {
-                                    depo_L[SG_nteil] += conc;
-                                    depo_events++;//20251223 绱姞
-                                }
+                                AccumulateDeposition(ik, jk, SG_nteil, conc);
+                                depo_events++;//20251223 绱姞
                                 masse -= masse * Pd1;
                                 depo_reflection_counter = -2; // block deposition 1 for 1 timestep
 
@@ -3293,7 +3465,7 @@ namespace GRAL_2001
                                 {
                                     if (masse <= 0)
                                     {
-                                        Program.Remove_MassZero++;//20260114
+                                        DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveMassZero, ref Program.Remove_MassZero);//20260114
                                         goto REMOVE_PARTICLE;
                                     }
                                 }
@@ -3353,13 +3525,9 @@ namespace GRAL_2001
                             float Pd1 = Pd(varw, vsed, vdep, Deposition_type, FFCellX, FFCellY);
                             int ik = (int)(xsi * ConcGridXRez) + 1;
                             int jk = (int)(eta * ConcGridYRez) + 1;
-                            double[] depo_L = Program.Depo_conz[ik][jk];
                             double conc = masse * Pd1 * area_rez_fac;
-                            lock (depo_L)
-                            {
-                                depo_L[SG_nteil] += conc;
-                                depo_events++;//20251223
-                            }
+                            AccumulateDeposition(ik, jk, SG_nteil, conc);
+                            depo_events++;//20251223
                             masse -= masse * Pd1;
                             depo_reflection_counter = -2; // block deposition 1 for 1 timestep
 
@@ -3371,7 +3539,7 @@ namespace GRAL_2001
                             {
                                 if (masse <= 0)
                                 {
-                                    Program.Remove_MassZero++;//20260114
+                                    DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveMassZero, ref Program.Remove_MassZero);//20260114
                                     goto REMOVE_PARTICLE;
                                 }
                             }
@@ -3415,7 +3583,7 @@ namespace GRAL_2001
                                 $"EtaMin={Program.EtaMinGral} EtaMax={Program.EtaMaxGral}"
                             );
                         }     
-                        Program.Remove_OutDomain++;//20260114
+                        DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveOutDomain, ref Program.Remove_OutDomain);//20260114
                         goto REMOVE_PARTICLE;
                     }
 
@@ -3496,7 +3664,7 @@ namespace GRAL_2001
                             {
                                 System.Console.WriteLine($"[DBG] FFCell drop x={xcoord_nteil:F1} y={ycoord_nteil:F1} FFCellX={FFCellX} FFCellY={FFCellY} NII={Program.NII} NJJ={Program.NJJ}");
                             }
-                            Program.Remove_FFCell++; // 涓存椂璁℃暟-20260114
+                            DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveFFCell, ref Program.Remove_FFCell); // 涓存椂璁℃暟-20260114
                             goto REMOVE_PARTICLE;
                         }
                     }
@@ -3569,8 +3737,9 @@ namespace GRAL_2001
                                 if (Program.GasBuoyancyMode == 1 && Program.DenseStates != null &&
                                     nteil > 0 && nteil < Program.DenseStates.Length)
                                 {
-                                    ref Program.DenseGasState st = ref Program.DenseStates[nteil];
+                                    Program.DenseGasState st = Program.DenseStates[nteil];
                                     ApplyDenseBottomReflection(ref velzold, ref st);
+                                    Program.DenseStates[nteil] = st;
                                 }
                                 else
                                 {
@@ -3584,13 +3753,9 @@ namespace GRAL_2001
                                     float Pd1 = Pd(varw, vsed, vdep, Deposition_type, FFCellX, FFCellY);
                                     int ik = (int)(xsi * ConcGridXRez) + 1;
                                     int jk = (int)(eta * ConcGridYRez) + 1;
-                                    double[] depo_L = Program.Depo_conz[ik][jk];
                                     double conc = masse * Pd1 * area_rez_fac;
-                                    lock (depo_L)
-                                    {
-                                        depo_L[SG_nteil] += conc;
-                                        depo_events++;//20251223
-                                    }
+                                    AccumulateDeposition(ik, jk, SG_nteil, conc);
+                                    depo_events++;//20251223
                                     masse -= masse * Pd1;
                                     depo_reflection_counter = -2; // block deposition 1 for the entire reflection algorithm and 1 timestep
 
@@ -3602,7 +3767,7 @@ namespace GRAL_2001
                                     {
                                         if (masse <= 0)
                                         {
-                                            Program.Remove_MassZero++;//20260114
+                                            DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveMassZero, ref Program.Remove_MassZero);//20260114
                                             goto REMOVE_PARTICLE;
                                         }
                                     }
@@ -3616,13 +3781,9 @@ namespace GRAL_2001
                                     float Pd1 = Pd(varw, vsed, vdep, Deposition_type, FFCellX, FFCellY);
                                     int ik = (int)(xsi * ConcGridXRez) + 1;
                                     int jk = (int)(eta * ConcGridYRez) + 1;
-                                    double[] depo_L = Program.Depo_conz[ik][jk];
                                     double conc = masse * Pd1 * area_rez_fac;
-                                    lock (depo_L)
-                                    {
-                                        depo_L[SG_nteil] += conc;
-                                        depo_events++;//20251223
-                                    }
+                                    AccumulateDeposition(ik, jk, SG_nteil, conc);
+                                    depo_events++;//20251223
                                     masse -= masse * Pd1;
                                     depo_reflection_counter = -2; // block deposition 1 for the entire reflection algorithm and 1 timestep 
 
@@ -3634,7 +3795,7 @@ namespace GRAL_2001
                                     {
                                         if (masse <= 0)
                                         {
-                                            Program.Remove_MassZero++;//20260114
+                                            DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveMassZero, ref Program.Remove_MassZero);//20260114
                                             goto REMOVE_PARTICLE;
                                         }
                                     }
@@ -3651,13 +3812,9 @@ namespace GRAL_2001
                                     float Pd1 = Pd(varw, vsed, vdep, Deposition_type, FFCellX, FFCellY);
                                     int ik = (int)(xsi * ConcGridXRez) + 1;
                                     int jk = (int)(eta * ConcGridYRez) + 1;
-                                    double[] depo_L = Program.Depo_conz[ik][jk];
                                     double conc = masse * Pd1 * area_rez_fac;
-                                    lock (depo_L)
-                                    {
-                                        depo_L[SG_nteil] += conc;
-                                        depo_events++;//20251223
-                                    }
+                                    AccumulateDeposition(ik, jk, SG_nteil, conc);
+                                    depo_events++;//20251223
                                     masse -= masse * Pd1;
                                     depo_reflection_counter = -2; // block deposition 1 for the entire reflection algorithm and 1 timestep
 
@@ -3669,7 +3826,7 @@ namespace GRAL_2001
                                     {
                                         if (masse <= 0)
                                         {
-                                            Program.Remove_MassZero++;//20260114
+                                            DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveMassZero, ref Program.Remove_MassZero);//20260114
                                             goto REMOVE_PARTICLE;
                                         }
                                     }
@@ -3852,8 +4009,9 @@ namespace GRAL_2001
                     if (Program.GasBuoyancyMode == 1 && Program.DenseStates != null &&
                         nteil > 0 && nteil < Program.DenseStates.Length)
                     {
-                        ref Program.DenseGasState st = ref Program.DenseStates[nteil];
+                        Program.DenseGasState st = Program.DenseStates[nteil];
                         ApplyDenseBottomReflection(ref velzold, ref st);
+                        Program.DenseStates[nteil] = st;
                     }
                     else
                     {
@@ -3868,13 +4026,9 @@ namespace GRAL_2001
                         float Pd1 = Pd(varw, vsed, vdep, Deposition_type, FFCellX, FFCellY);
                         int ik = (int)(xsi * ConcGridXRez) + 1;
                         int jk = (int)(eta * ConcGridYRez) + 1;
-                        double[] depo_L = Program.Depo_conz[ik][jk];
                         double conc = masse * Pd1 * area_rez_fac;
-                        lock (depo_L)
-                        {
-                            depo_L[SG_nteil] += conc;
-                            depo_events++;
-                        }
+                        AccumulateDeposition(ik, jk, SG_nteil, conc);
+                        depo_events++;
                         masse -= masse * Pd1;
                         depo_reflection_counter = -2; // block deposition 1 for 1 timestep
 
@@ -3886,7 +4040,7 @@ namespace GRAL_2001
                         {
                             if (masse <= 0)
                             {
-                                Program.Remove_MassZero++;//20260114
+                                DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveMassZero, ref Program.Remove_MassZero);//20260114
                                 goto REMOVE_PARTICLE;
                             }
                         }
@@ -3979,13 +4133,9 @@ namespace GRAL_2001
                     }
                     masse -= epsilonW_Masse;
 
-                    double[] depo_L = Program.Depo_conz[iko][jko];
                     double conc = epsilonW_Masse * area_rez_fac;
-                    lock (depo_L)
-                    {
-                        depo_L[SG_nteil] += conc;
-                        depo_events++;//20251223
-                    }
+                    AccumulateDeposition(iko, jko, SG_nteil, conc);
+                    depo_events++;//20251223
 
                     if (ex)
                     {
@@ -4040,11 +4190,14 @@ namespace GRAL_2001
                     {
                         if ((kko[II] == 0) && (reflexion_flag == Consts.ParticleNotReflected))
                         {
-                            float[] conz3d_L = Program.Conz3d[iko][jko][II];
                             double conc = masse * idt;
-                            lock (conz3d_L)
+                            if (!DenseColumnDeterministicReduction.TryAddConz3d(iko, jko, II, SG_nteil, conc))
                             {
-                                conz3d_L[SG_nteil] += (float)conc;
+                                float[] conz3d_L = Program.Conz3d[iko][jko][II];
+                                lock (conz3d_L)
+                                {
+                                    conz3d_L[SG_nteil] += (float)conc;
+                                }
                             }
                         }
                     }
@@ -4058,11 +4211,14 @@ namespace GRAL_2001
                             TransientGridX = (int)(xsi * FFGridXRez) + 1;
                             TransientGridY = (int)(eta * FFGridYRez) + 1;
 
-                            float[] conzsum_L = Program.ConzSsum[TransientGridX][TransientGridY];
                             double conc = masse * Program.GridVolume * idt / (Area_cart * Program.DZK_Trans[TransientGridZ]);
-                            lock (conzsum_L)
+                            if (!DenseColumnDeterministicReduction.TryAddConzSsum(TransientGridX, TransientGridY, TransientGridZ, conc))
                             {
-                                conzsum_L[TransientGridZ] += (float)conc;
+                                float[] conzsum_L = Program.ConzSsum[TransientGridX][TransientGridY];
+                                lock (conzsum_L)
+                                {
+                                    conzsum_L[TransientGridZ] += (float)conc;
+                                }
                             }
                         }
                     }
@@ -4079,11 +4235,14 @@ namespace GRAL_2001
                         {
                             if ((kko[II] == 0) && (reflexion_flag == Consts.ParticleNotReflected))
                             {
-                                float[] conz3dp_L = Program.Conz3dp[iko][jko][II];
                                 double conc = masse * idt;
-                                lock (conz3dp_L)
+                                if (!DenseColumnDeterministicReduction.TryAddConz3dPlus(iko, jko, II, SG_nteil, conc))
                                 {
-                                    conz3dp_L[SG_nteil] += (float)conc;
+                                    float[] conz3dp_L = Program.Conz3dp[iko][jko][II];
+                                    lock (conz3dp_L)
+                                    {
+                                        conz3dp_L[SG_nteil] += (float)conc;
+                                    }
                                 }
                             }
                         }
@@ -4096,11 +4255,14 @@ namespace GRAL_2001
                         {
                             if ((kko[II] == 0) && (reflexion_flag == Consts.ParticleNotReflected))
                             {
-                                float[] conz3dm_L = Program.Conz3dm[iko][jko][II];
                                 double conc = masse * idt;
-                                lock (conz3dm_L)
+                                if (!DenseColumnDeterministicReduction.TryAddConz3dMinus(iko, jko, II, SG_nteil, conc))
                                 {
-                                    conz3dm_L[SG_nteil] += (float)conc;
+                                    float[] conz3dm_L = Program.Conz3dm[iko][jko][II];
+                                    lock (conz3dm_L)
+                                    {
+                                        conz3dm_L[SG_nteil] += (float)conc;
+                                    }
                                 }
                             }
                         }
@@ -4111,19 +4273,30 @@ namespace GRAL_2001
                 {
                     // The sample is taken only after the complete numerical step, including
                     // advection, turbulence, dense-gas terms, reflection, deposition and decay.
-                    SampleExactBoundaryIfDue(
-                        ref eventNextSampleTime,
-                        eventCurrentTime,
-                        Deposition_type,
-                        zcoord_nteil,
-                        AHint,
-                        masse,
-                        xsi,
-                        eta);
+                    if (!synchronizedInstantaneous)
+                    {
+                        SampleExactBoundaryIfDue(
+                            ref eventNextSampleTime,
+                            eventCurrentTime,
+                            Deposition_type,
+                            zcoord_nteil,
+                            AHint,
+                            masse,
+                            xsi,
+                            eta);
+                    }
+
+                    if (synchronizedInstantaneous)
+                    {
+                        PublishSynchronizedParticleState(nteil, xcoord_nteil, ycoord_nteil, zcoord_nteil,
+                            masse, eventCurrentTime, eventNextSampleTime, velxold, velyold, velzold,
+                            m_w, m_z, auszeit, true);
+                        yield return new ParticleStepSignal(nteil, eventCurrentTime, masse > 0.0, false);
+                    }
 
                     if (eventCurrentTime >= eventWindowEnd - 1e-9)
                     {
-                        if (Deposition_type < Consts.DepoOnly)
+                        if (Deposition_type < Consts.DepoOnly && !synchronizedInstantaneous)
                             TransientConcentration.Conz5dZeitschleife(reflexion_flag, zcoord_nteil, AHint, masse, Area_cart, idt, xsi, eta, SG_nteil);
                         endOfStep = true;
                         break;
@@ -4133,12 +4306,12 @@ namespace GRAL_2001
 
         if (!endOfStep)//20260114
         {
-            Program.Remove_MaxLoops++; 
+            DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveMaxLoops, ref Program.Remove_MaxLoops);
         }
 
         if (Program.ContinuousTraj && endOfStep)//20260113
         {
-            Program.Keep_EndOfStep++;//20260114
+            DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.KeepEndOfStep, ref Program.Keep_EndOfStep);//20260114
             Program.Xcoord[nteil] = xcoord_nteil;
             Program.YCoord[nteil] = ycoord_nteil;
             Program.ZCoord[nteil] = zcoord_nteil;
@@ -4152,7 +4325,14 @@ namespace GRAL_2001
             {
                 Program.SaveParticleTurbulenceState(nteil, velxold, velyold, velzold, m_w, m_z, auszeit);
             }
-            return;
+            if (synchronizedInstantaneous)
+            {
+                // The coroutine owns this particle for the full simulation.  Submit
+                // particle-local receptor totals exactly once when the final boundary
+                // resumes the iterator into its finalization path.
+                SubmitReceptorConcentrations(ReceptorConcentration, SG_nteil);
+            }
+            yield break;
         }
 
         REMOVE_PARTICLE:
@@ -4167,115 +4347,60 @@ namespace GRAL_2001
                 #region log_output
                 if (reflexion_number > 400000)
                 {
-                    lock (Program.LogReflexions.SyncRoot)
-                    {
-                        Program.LogReflexions[5]++;
-                    }
+                    IncrementReflectionLogBucket(5);
                 }
                 else if (reflexion_number > 100000)
                 {
-                    lock (Program.LogReflexions.SyncRoot)
-                    {
-                        Program.LogReflexions[4]++;
-                    }
+                    IncrementReflectionLogBucket(4);
                 }
                 else if (reflexion_number > 50000)
                 {
-                    lock (Program.LogReflexions.SyncRoot)
-                    {
-                        Program.LogReflexions[3]++;
-                    }
+                    IncrementReflectionLogBucket(3);
                 }
                 else if (reflexion_number > 10000)
                 {
-                    lock (Program.LogReflexions.SyncRoot)
-                    {
-                        Program.LogReflexions[2]++;
-                    }
+                    IncrementReflectionLogBucket(2);
                 }
                 else if (reflexion_number > 5000)
                 {
-                    lock (Program.LogReflexions.SyncRoot)
-                    {
-                        Program.LogReflexions[1]++;
-                    }
+                    IncrementReflectionLogBucket(1);
                 }
                 else if (reflexion_number > 500)
                 {
-                    lock (Program.LogReflexions.SyncRoot)
-                    {
-                        Program.LogReflexions[0]++;
-                    }
+                    IncrementReflectionLogBucket(0);
                 }
 
                 if (timestep_number > 100000000)
                 {
-                    lock (Program.Log_Timesteps.SyncRoot)
-                    {
-                        Program.Log_Timesteps[5]++;
-                    }
+                    IncrementTimestepLogBucket(5);
                 }
                 else if (timestep_number > 10000000)
                 {
-                    lock (Program.Log_Timesteps.SyncRoot)
-                    {
-                        Program.Log_Timesteps[4]++;
-                    }
+                    IncrementTimestepLogBucket(4);
                 }
                 else if (timestep_number > 1000000)
                 {
-                    lock (Program.Log_Timesteps.SyncRoot)
-                    {
-                        Program.Log_Timesteps[3]++;
-                    }
+                    IncrementTimestepLogBucket(3);
                 }
                 else if (timestep_number > 100000)
                 {
-                    lock (Program.Log_Timesteps.SyncRoot)
-                    {
-                        Program.Log_Timesteps[2]++;
-                    }
+                    IncrementTimestepLogBucket(2);
                 }
                 else if (timestep_number > 10000)
                 {
-                    lock (Program.Log_Timesteps.SyncRoot)
-                    {
-                        Program.Log_Timesteps[1]++;
-                    }
+                    IncrementTimestepLogBucket(1);
                 }
                 else if (timestep_number > 1000)
                 {
-                    lock (Program.Log_Timesteps.SyncRoot)
-                    {
-                        Program.Log_Timesteps[0]++;
-                    }
+                    IncrementTimestepLogBucket(0);
                 }
 
                 #endregion log_output
             }
 
-            // Add local receptor concentrations to receptor array and store maximum concentration part for each receptor
-            if (Program.ReceptorsAvailable)
-            {
-                for (int ii = 1; ii < ReceptorConcentration.Length; ii++)
-                {
-                    double recconc = ReceptorConcentration[ii];
-                    if (recconc > 0)
-                    {
-                        double[] recmit_L = Program.ReceptorConc[ii];
-                        lock (recmit_L)
-                        {
-                            recmit_L[SG_nteil] += recconc;
-                        }
-
-                        if (recconc > Program.ReceptorParticleMaxConc[ii][SG_nteil])
-                        {
-                            Interlocked.Exchange(ref Program.ReceptorParticleMaxConc[ii][SG_nteil], recconc);
-                        }
-                    }
-                }
-            }
-            Program.Remove_Other++;//20260114
+            // Add local receptor concentrations to receptor array and store maximum concentration part for each receptor.
+            SubmitReceptorConcentrations(ReceptorConcentration, SG_nteil);
+            DenseColumnDeterministicReduction.IncrementCounter(DeterministicCounter.RemoveOther, ref Program.Remove_Other);//20260114
             if (exactTimeEventMode)
             {
                 Program.ParticleClockSeconds[nteil] = eventCurrentTime;
@@ -4287,7 +4412,7 @@ namespace GRAL_2001
             {
                 Program.ResetParticleTurbulenceState(nteil);
             }
-            return;
+            yield break;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]

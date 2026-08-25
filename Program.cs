@@ -1201,6 +1201,7 @@ namespace GRAL_2001
                     catch (Exception ex) when (ExactTimeEventModeEnabled)
                     {
                         ExactTimeSnapshotManager.Abort();
+                        DenseColumnRuntime.AbortSynchronizedDriver(ex);
                         string error = "ExactTime particle integration failed: " + ex.GetBaseException().Message;
                         Console.WriteLine("[ERR] " + error);
                         ProgramWriters.LogfileProblemreportWrite(error);

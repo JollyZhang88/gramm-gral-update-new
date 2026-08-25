@@ -23,6 +23,32 @@ using System.Threading.Tasks;
 
 namespace GRAL_2001
 {
+    internal readonly struct ExactTimeParticleRecord
+    {
+        internal readonly int ParticleId;
+        internal readonly float ZCoordinate;
+        internal readonly float TerrainHeight;
+        internal readonly double NormalizedParticleMass;
+        internal readonly double Xsi;
+        internal readonly double Eta;
+
+        internal ExactTimeParticleRecord(
+            int particleId,
+            float zCoordinate,
+            float terrainHeight,
+            double normalizedParticleMass,
+            double xsi,
+            double eta)
+        {
+            ParticleId = particleId;
+            ZCoordinate = zCoordinate;
+            TerrainHeight = terrainHeight;
+            NormalizedParticleMass = normalizedParticleMass;
+            Xsi = xsi;
+            Eta = eta;
+        }
+    }
+
     internal static class ExactTimeSnapshotManager
     {
         private static readonly object StateLock = new object();
@@ -52,6 +78,13 @@ namespace GRAL_2001
             if (series == null)
                 return;
             series.RecordParticle(sampleTimeSeconds, zCoordinate, terrainHeight, normalizedParticleMass, xsi, eta);
+        }
+
+        internal static void RecordDeterministicFrame(
+            double sampleTimeSeconds,
+            IReadOnlyList<ExactTimeParticleRecord> orderedParticles)
+        {
+            ActiveSeries?.RecordDeterministicFrame(sampleTimeSeconds, orderedParticles);
         }
 
         internal static void FlushThreadBuffers()
@@ -167,6 +200,44 @@ namespace GRAL_2001
             double xsi,
             double eta)
         {
+            SnapshotThreadBuffer buffer = ThreadBuffers.Value;
+            AccumulateParticle(buffer, sampleTimeSeconds, zCoordinate, terrainHeight,
+                normalizedParticleMass, xsi, eta);
+            if (buffer.Contributions.Count >= ThreadBufferLimit)
+                FlushBuffer(buffer);
+        }
+
+        internal void RecordDeterministicFrame(
+            double sampleTimeSeconds,
+            IReadOnlyList<ExactTimeParticleRecord> orderedParticles)
+        {
+            if (orderedParticles == null)
+                throw new ArgumentNullException(nameof(orderedParticles));
+            SnapshotThreadBuffer deterministicBuffer = new SnapshotThreadBuffer();
+            int previousParticleId = 0;
+            foreach (ExactTimeParticleRecord particle in orderedParticles)
+            {
+                if (particle.ParticleId <= previousParticleId)
+                    throw new InvalidDataException("Deterministic ExactTime particles must be strictly ordered by particle ID.");
+                previousParticleId = particle.ParticleId;
+                AccumulateParticle(deterministicBuffer, sampleTimeSeconds,
+                    particle.ZCoordinate, particle.TerrainHeight, particle.NormalizedParticleMass,
+                    particle.Xsi, particle.Eta);
+            }
+            // This path never consults ThreadLocal or worker identity.  One already ordered,
+            // immutable frame is merged before it can be handed to the asynchronous writer.
+            FlushBuffer(deterministicBuffer);
+        }
+
+        private void AccumulateParticle(
+            SnapshotThreadBuffer buffer,
+            double sampleTimeSeconds,
+            float zCoordinate,
+            float terrainHeight,
+            double normalizedParticleMass,
+            double xsi,
+            double eta)
+        {
             if (normalizedParticleMass <= 0.0 || !double.IsFinite(normalizedParticleMass))
                 return;
 
@@ -191,7 +262,6 @@ namespace GRAL_2001
             double concentration = physicalMassUg / cellVolume;
             long voxelId = Geometry.EncodeVoxelId(i, j, k);
 
-            SnapshotThreadBuffer buffer = ThreadBuffers.Value;
             ContributionKey key = new ContributionKey(frameId, voxelId);
             if (buffer.Contributions.TryGetValue(key, out double oldConcentration))
                 buffer.Contributions[key] = oldConcentration + concentration;
@@ -204,8 +274,6 @@ namespace GRAL_2001
                 buffer.MassUgByFrame.Add(frameId, physicalMassUg);
 
             Interlocked.Increment(ref RecordedParticleSamples);
-            if (buffer.Contributions.Count >= ThreadBufferLimit)
-                FlushBuffer(buffer);
         }
 
         internal void FlushThreadBuffers()

@@ -1528,6 +1528,7 @@ namespace GRAL_2001
         public const int DenseColumnLogicalPartitionCount = 64;
         public static double DenseColumnEffectiveTimeStepSeconds = 0.0;
         public static double DenseColumnTotalSimulationSeconds = 0.0;
+        public static double DenseColumnSynchronizedTargetTimeSeconds = double.PositiveInfinity;
         public static long DenseColumnLocalFallbackCount = 0;
         public static bool DenseColumnCrossCoreDeterministic = false;
 
@@ -1595,6 +1596,7 @@ namespace GRAL_2001
         // 20260729 DenseDiagEnabled is intentionally excluded: diagnostics must never select a physics path.
         public static bool Dense20260625CompatibilityMode =>
             GasBuoyancyMode == 1 &&
+            DenseColumnCouplingMode == DenseColumnCouplingModeKind.LegacyOnline &&
             !UseDensePassiveTransition &&
             !UseDenseDynamicTransition &&
             !UseDenseTurbulenceSuppression &&

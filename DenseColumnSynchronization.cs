@@ -9,13 +9,83 @@
 
 using System;
 using System.Collections.Generic;
+using System.Buffers.Binary;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace GRAL_2001
 {
+    internal readonly struct ParticleStepSignal
+    {
+        internal readonly int ParticleId;
+        internal readonly double TimeSeconds;
+        internal readonly bool Active;
+        internal readonly bool ReleaseBoundary;
+
+        internal ParticleStepSignal(int particleId, double timeSeconds, bool active, bool releaseBoundary)
+        {
+            ParticleId = particleId;
+            TimeSeconds = timeSeconds;
+            Active = active;
+            ReleaseBoundary = releaseBoundary;
+        }
+    }
+
+    /// <summary>
+    /// Persistent owner for the compiler-generated numerical coroutine.  All locals in
+    /// Zeitschleife (including source momentum, Hurley state, reflection counters and RNG
+    /// state) remain alive between MoveNext calls and therefore between global time layers.
+    /// </summary>
+    internal sealed class ParticleIntegrationState : IDisposable
+    {
+        private readonly IEnumerator<ParticleStepSignal> Enumerator;
+
+        internal int ParticleId { get; }
+        internal bool Initialized { get; private set; }
+        internal bool Active { get; private set; }
+        internal bool Completed { get; private set; }
+        internal double TimeSeconds { get; private set; }
+
+        internal ParticleIntegrationState(int particleId, IEnumerator<ParticleStepSignal> enumerator)
+        {
+            ParticleId = particleId;
+            Enumerator = enumerator ?? throw new ArgumentNullException(nameof(enumerator));
+            Active = true;
+        }
+
+        internal bool MoveOneNumericalStep()
+        {
+            if (Completed)
+                return false;
+            if (!Enumerator.MoveNext())
+            {
+                Completed = true;
+                Active = false;
+                return false;
+            }
+
+            ParticleStepSignal signal = Enumerator.Current;
+            if (signal.ParticleId != ParticleId)
+                throw new InvalidDataException($"Particle state mismatch: owner={ParticleId}, signal={signal.ParticleId}.");
+            if (Initialized && signal.TimeSeconds < TimeSeconds - 1e-10)
+                throw new InvalidDataException($"Particle {ParticleId} clock moved backwards from {TimeSeconds:G17} to {signal.TimeSeconds:G17}.");
+            Initialized = true;
+            Active = signal.Active;
+            TimeSeconds = signal.TimeSeconds;
+            return true;
+        }
+
+        public void Dispose()
+        {
+            Enumerator.Dispose();
+        }
+    }
+
     /// <summary>
     /// One particle contribution to an instantaneous dense-gas column.  Height is
     /// measured above local terrain and rhoBulk is the particle five-equation bulk
@@ -269,9 +339,311 @@ namespace GRAL_2001
         }
     }
 
+    internal enum DeterministicReductionField : byte
+    {
+        Deposition = 0,
+        Conz3d = 1,
+        Conz3dPlus = 2,
+        Conz3dMinus = 3,
+        Conz5d = 4,
+        ConzSsum = 5,
+        Receptor = 6,
+        ReceptorMaximum = 7,
+        Counter = 8,
+        EmissionPerSourceGroup = 9,
+        LogReflections = 10,
+        LogTimesteps = 11
+    }
+
+    internal enum DeterministicCounter : byte
+    {
+        RemoveOutDomain,
+        RemoveTop,
+        RemoveGround,
+        RemoveMassZero,
+        RemoveOther,
+        KeepEndOfStep,
+        RemoveFFCell,
+        RemoveTunnel,
+        RemoveMaxLoops,
+        KeepGround,
+        DenseColumnLocalFallback
+    }
+
+    internal readonly struct DeterministicReductionKey : IComparable<DeterministicReductionKey>
+    {
+        internal readonly DeterministicReductionField Field;
+        internal readonly int A;
+        internal readonly int B;
+        internal readonly int C;
+        internal readonly int D;
+
+        internal DeterministicReductionKey(DeterministicReductionField field, int a, int b = 0, int c = 0, int d = 0)
+        {
+            Field = field;
+            A = a;
+            B = b;
+            C = c;
+            D = d;
+        }
+
+        public int CompareTo(DeterministicReductionKey other)
+        {
+            int compare = Field.CompareTo(other.Field);
+            if (compare != 0) return compare;
+            compare = A.CompareTo(other.A); if (compare != 0) return compare;
+            compare = B.CompareTo(other.B); if (compare != 0) return compare;
+            compare = C.CompareTo(other.C); if (compare != 0) return compare;
+            return D.CompareTo(other.D);
+        }
+
+        public override bool Equals(object obj)
+        {
+            return obj is DeterministicReductionKey other && CompareTo(other) == 0;
+        }
+
+        public override int GetHashCode()
+        {
+            return HashCode.Combine((byte)Field, A, B, C, D);
+        }
+    }
+
+    internal sealed class DeterministicPartitionAccumulator
+    {
+        internal readonly Dictionary<DeterministicReductionKey, KahanSum> Sums =
+            new Dictionary<DeterministicReductionKey, KahanSum>();
+        internal readonly Dictionary<DeterministicReductionKey, double> Maxima =
+            new Dictionary<DeterministicReductionKey, double>();
+
+        internal void Add(DeterministicReductionKey key, double value)
+        {
+            if (!double.IsFinite(value))
+                throw new InvalidDataException($"Deterministic reduction {key.Field} received NaN or Infinity.");
+            Sums.TryGetValue(key, out KahanSum sum);
+            sum.Add(value);
+            Sums[key] = sum;
+        }
+
+        internal void Maximum(DeterministicReductionKey key, double value)
+        {
+            if (!double.IsFinite(value))
+                throw new InvalidDataException($"Deterministic maximum {key.Field} received NaN or Infinity.");
+            if (!Maxima.TryGetValue(key, out double oldValue) || value > oldValue)
+                Maxima[key] = value;
+        }
+    }
+
+    internal static class DenseColumnDeterministicReduction
+    {
+        [ThreadStatic]
+        private static DeterministicPartitionAccumulator Current;
+
+        internal static void Enter(DeterministicPartitionAccumulator accumulator)
+        {
+            if (Current != null)
+                throw new InvalidOperationException("A deterministic partition accumulator is already active on this worker.");
+            Current = accumulator ?? throw new ArgumentNullException(nameof(accumulator));
+        }
+
+        internal static void Exit()
+        {
+            Current = null;
+        }
+
+        internal static bool TryAddDeposition(int i, int j, int sourceGroup, double value) =>
+            TryAdd(new DeterministicReductionKey(DeterministicReductionField.Deposition, i, j, sourceGroup), value);
+
+        internal static bool TryAddConz3d(int i, int j, int slice, int sourceGroup, double value) =>
+            TryAdd(new DeterministicReductionKey(DeterministicReductionField.Conz3d, i, j, slice, sourceGroup), value);
+
+        internal static bool TryAddConz3dPlus(int i, int j, int slice, int sourceGroup, double value) =>
+            TryAdd(new DeterministicReductionKey(DeterministicReductionField.Conz3dPlus, i, j, slice, sourceGroup), value);
+
+        internal static bool TryAddConz3dMinus(int i, int j, int slice, int sourceGroup, double value) =>
+            TryAdd(new DeterministicReductionKey(DeterministicReductionField.Conz3dMinus, i, j, slice, sourceGroup), value);
+
+        internal static bool TryAddConz5d(int i, int j, int k, int sourceGroup, double value) =>
+            TryAdd(new DeterministicReductionKey(DeterministicReductionField.Conz5d, i, j, k, sourceGroup), value);
+
+        internal static bool TryAddConzSsum(int i, int j, int k, double value) =>
+            TryAdd(new DeterministicReductionKey(DeterministicReductionField.ConzSsum, i, j, k), value);
+
+        internal static bool TryAddReceptor(int receptor, int sourceGroup, double value) =>
+            TryAdd(new DeterministicReductionKey(DeterministicReductionField.Receptor, receptor, sourceGroup), value);
+
+        internal static bool TryAddEmissionPerSourceGroup(int sourceGroup, double value) =>
+            TryAdd(new DeterministicReductionKey(DeterministicReductionField.EmissionPerSourceGroup, sourceGroup), value);
+
+        internal static bool TryIncrementLogReflections(int bucket) =>
+            TryAdd(new DeterministicReductionKey(DeterministicReductionField.LogReflections, bucket), 1.0);
+
+        internal static bool TryIncrementLogTimesteps(int bucket) =>
+            TryAdd(new DeterministicReductionKey(DeterministicReductionField.LogTimesteps, bucket), 1.0);
+
+        internal static bool TryMaximumReceptor(int receptor, int sourceGroup, double value)
+        {
+            if (Current == null)
+                return false;
+            Current.Maximum(new DeterministicReductionKey(DeterministicReductionField.ReceptorMaximum, receptor, sourceGroup), value);
+            return true;
+        }
+
+        internal static void IncrementCounter(DeterministicCounter counter, ref int legacyCounter)
+        {
+            if (!TryAdd(new DeterministicReductionKey(DeterministicReductionField.Counter, (int)counter), 1.0))
+                Interlocked.Increment(ref legacyCounter);
+        }
+
+        internal static void IncrementDenseColumnLocalFallback()
+        {
+            if (!TryAdd(new DeterministicReductionKey(
+                DeterministicReductionField.Counter,
+                (int)DeterministicCounter.DenseColumnLocalFallback), 1.0))
+            {
+                Interlocked.Increment(ref Program.DenseColumnLocalFallbackCount);
+            }
+        }
+
+        private static bool TryAdd(DeterministicReductionKey key, double value)
+        {
+            if (Current == null)
+                return false;
+            Current.Add(key, value);
+            return true;
+        }
+
+        internal static void MergeFixedOrder(
+            IReadOnlyList<DeterministicPartitionAccumulator> partitions,
+            Dictionary<DeterministicReductionKey, KahanSum> windowSums,
+            Dictionary<DeterministicReductionKey, double> windowMaxima)
+        {
+            for (int partition = 0; partition < partitions.Count; partition++)
+            {
+                DeterministicPartitionAccumulator accumulator = partitions[partition];
+                foreach (KeyValuePair<DeterministicReductionKey, KahanSum> item in accumulator.Sums.OrderBy(item => item.Key))
+                {
+                    windowSums.TryGetValue(item.Key, out KahanSum sum);
+                    sum.Add(item.Value.Value);
+                    windowSums[item.Key] = sum;
+                }
+                foreach (KeyValuePair<DeterministicReductionKey, double> item in accumulator.Maxima.OrderBy(item => item.Key))
+                {
+                    if (!windowMaxima.TryGetValue(item.Key, out double oldValue) || item.Value > oldValue)
+                        windowMaxima[item.Key] = item.Value;
+                }
+            }
+        }
+
+        internal static void Materialize(
+            Dictionary<DeterministicReductionKey, KahanSum> sums,
+            Dictionary<DeterministicReductionKey, double> maxima)
+        {
+            foreach (KeyValuePair<DeterministicReductionKey, KahanSum> item in sums.OrderBy(item => item.Key))
+            {
+                DeterministicReductionKey key = item.Key;
+                double value = item.Value.Value;
+                switch (key.Field)
+                {
+                    case DeterministicReductionField.Deposition:
+                        Program.Depo_conz[key.A][key.B][key.C] += value;
+                        break;
+                    case DeterministicReductionField.Conz3d:
+                        Program.Conz3d[key.A][key.B][key.C][key.D] += CheckedFloat(value, key.Field);
+                        break;
+                    case DeterministicReductionField.Conz3dPlus:
+                        Program.Conz3dp[key.A][key.B][key.C][key.D] += CheckedFloat(value, key.Field);
+                        break;
+                    case DeterministicReductionField.Conz3dMinus:
+                        Program.Conz3dm[key.A][key.B][key.C][key.D] += CheckedFloat(value, key.Field);
+                        break;
+                    case DeterministicReductionField.Conz5d:
+                        Program.Conz5d[key.A][key.B][key.C][key.D] += CheckedFloat(value, key.Field);
+                        break;
+                    case DeterministicReductionField.ConzSsum:
+                        Program.ConzSsum[key.A][key.B][key.C] += CheckedFloat(value, key.Field);
+                        break;
+                    case DeterministicReductionField.Receptor:
+                        Program.ReceptorConc[key.A][key.B] += value;
+                        break;
+                    case DeterministicReductionField.EmissionPerSourceGroup:
+                        Program.EmissionPerSG[key.A] += value;
+                        break;
+                    case DeterministicReductionField.LogReflections:
+                        Program.LogReflexions[key.A] += checked((int)Math.Round(value));
+                        break;
+                    case DeterministicReductionField.LogTimesteps:
+                        Program.Log_Timesteps[key.A] += checked((int)Math.Round(value));
+                        break;
+                    case DeterministicReductionField.Counter:
+                        AddCounter((DeterministicCounter)key.A, checked((int)Math.Round(value)));
+                        break;
+                    default:
+                        throw new InvalidOperationException($"Unsupported deterministic sum field {key.Field}.");
+                }
+            }
+
+            foreach (KeyValuePair<DeterministicReductionKey, double> item in maxima.OrderBy(item => item.Key))
+            {
+                if (item.Key.Field != DeterministicReductionField.ReceptorMaximum)
+                    throw new InvalidOperationException($"Unsupported deterministic maximum field {item.Key.Field}.");
+                Program.ReceptorParticleMaxConc[item.Key.A][item.Key.B] =
+                    Math.Max(Program.ReceptorParticleMaxConc[item.Key.A][item.Key.B], item.Value);
+            }
+        }
+
+        private static float CheckedFloat(double value, DeterministicReductionField field)
+        {
+            float result = (float)value;
+            if (!float.IsFinite(result))
+                throw new InvalidDataException($"Deterministic reduction {field} overflows float output storage.");
+            return result;
+        }
+
+        private static void AddCounter(DeterministicCounter counter, int value)
+        {
+            switch (counter)
+            {
+                case DeterministicCounter.RemoveOutDomain: Program.Remove_OutDomain += value; break;
+                case DeterministicCounter.RemoveTop: Program.Remove_Top += value; break;
+                case DeterministicCounter.RemoveGround: Program.Remove_Ground += value; break;
+                case DeterministicCounter.RemoveMassZero: Program.Remove_MassZero += value; break;
+                case DeterministicCounter.RemoveOther: Program.Remove_Other += value; break;
+                case DeterministicCounter.KeepEndOfStep: Program.Keep_EndOfStep += value; break;
+                case DeterministicCounter.RemoveFFCell: Program.Remove_FFCell += value; break;
+                case DeterministicCounter.RemoveTunnel: Program.Remove_Tunnel += value; break;
+                case DeterministicCounter.RemoveMaxLoops: Program.Remove_MaxLoops += value; break;
+                case DeterministicCounter.KeepGround: Program.Keep_Ground += value; break;
+                case DeterministicCounter.DenseColumnLocalFallback: Program.DenseColumnLocalFallbackCount += value; break;
+                default: throw new InvalidOperationException($"Unknown deterministic counter {counter}.");
+            }
+        }
+    }
+
     internal static class DenseColumnRuntime
     {
         private const double BoundaryTolerance = 1e-10;
+        private static readonly object DriverLock = new object();
+        private static ParticleIntegrationState[] ParticleStates = Array.Empty<ParticleIntegrationState>();
+        private static DenseColumnSnapshot PublishedSnapshot;
+        private static double[] GlobalBoundaries = Array.Empty<double>();
+        private static int NextBoundaryIndex;
+        private static readonly List<DeterminismLayerRecord> DeterminismLayers = new List<DeterminismLayerRecord>();
+        private static readonly Dictionary<DeterministicReductionKey, KahanSum> WindowSums =
+            new Dictionary<DeterministicReductionKey, KahanSum>();
+        private static readonly Dictionary<DeterministicReductionKey, double> WindowMaxima =
+            new Dictionary<DeterministicReductionKey, double>();
+        private static bool DriverInitialized;
+        private static bool DriverCompleted;
+
+        private sealed class DeterminismLayerRecord
+        {
+            public double time_s { get; set; }
+            public string particle_state_sha256 { get; set; } = string.Empty;
+            public string dense_column_sha256 { get; set; } = string.Empty;
+            public int active_particles { get; set; }
+            public int dense_column_particles { get; set; }
+            public long local_fallback_count { get; set; }
+        }
 
         internal static bool TryHandleCommand(string[] args, out int exitCode)
         {
@@ -415,6 +787,472 @@ namespace GRAL_2001
             Program.DenseColumnCrossCoreDeterministic = true;
         }
 
+        internal static DenseColumnValue SamplePublishedColumn(int cellX, int cellY, float rhoAir)
+        {
+            DenseColumnSnapshot snapshot = Volatile.Read(ref PublishedSnapshot);
+            return snapshot == null
+                ? new DenseColumnValue(0f, rhoAir, 0f, 0)
+                : snapshot.Sample(cellX, cellY, rhoAir);
+        }
+
+        internal static void AdvanceSynchronizedWindow(int inclusiveLowerBound, int exclusiveUpperBound)
+        {
+            if (Program.DenseColumnCouplingMode != Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous)
+                throw new InvalidOperationException("The synchronized particle driver was called in LegacyOnline mode.");
+            if (inclusiveLowerBound != 1 || exclusiveUpperBound != Program.NTEILMAX + 1)
+                throw new InvalidOperationException(
+                    $"SynchronizedInstantaneous requires the complete fixed particle range [1,{Program.NTEILMAX + 1}), got [{inclusiveLowerBound},{exclusiveUpperBound}).");
+
+            lock (DriverLock)
+            {
+                EnsureSynchronizedDriverInitialized();
+                double completedMeteorologicalTime = Math.Min(
+                    Program.DenseColumnTotalSimulationSeconds,
+                    (Program.IWET - Program.SnapshotIWETBase + 1.0) * Program.TAUS);
+
+                while (NextBoundaryIndex < GlobalBoundaries.Length &&
+                    GlobalBoundaries[NextBoundaryIndex] <= completedMeteorologicalTime + BoundaryTolerance)
+                {
+                    ProcessSynchronizedBoundary(GlobalBoundaries[NextBoundaryIndex]);
+                    NextBoundaryIndex++;
+                }
+
+                RecordTransientConcentrationAtWindowEnd(completedMeteorologicalTime);
+                bool reachedFinalBoundary = NextBoundaryIndex == GlobalBoundaries.Length;
+                if (reachedFinalBoundary && !DriverCompleted)
+                {
+                    FinalizeParticleStates();
+                    DriverCompleted = true;
+                }
+                DenseColumnDeterministicReduction.Materialize(WindowSums, WindowMaxima);
+                WindowSums.Clear();
+                WindowMaxima.Clear();
+                WriteDeterminismManifest(completed: DriverCompleted, aborted: false, error: null);
+            }
+        }
+
+        internal static void AbortSynchronizedDriver(Exception error)
+        {
+            lock (DriverLock)
+            {
+                if (!DriverInitialized)
+                    return;
+                WriteDeterminismManifest(completed: false, aborted: true, error: error?.GetBaseException().Message);
+            }
+        }
+
+        private static void EnsureSynchronizedDriverInitialized()
+        {
+            if (DriverInitialized)
+                return;
+            if (Program.NTEILMAX < 1)
+                throw new InvalidOperationException("SynchronizedInstantaneous has no numerical particles.");
+            if (Program.ParticleReleaseTimeSeconds == null || Program.ParticleReleaseTimeSeconds.Length <= Program.NTEILMAX)
+                throw new InvalidOperationException("ExactTime particle release clocks are unavailable.");
+
+            ParticleStates = new ParticleIntegrationState[Program.NTEILMAX + 1];
+            PublishedSnapshot = DenseColumnSnapshot.Empty(Math.Max(2, Program.NII + 2), Math.Max(2, Program.NJJ + 2),
+                0.0, Program.DenseColumnSmooth3x3);
+            Volatile.Write(ref PublishedSnapshot, PublishedSnapshot);
+
+            double[] releases = Enumerable.Range(1, Program.NTEILMAX)
+                .Where(id => Program.ParticleSource[id] != 0 && double.IsFinite(Program.ParticleReleaseTimeSeconds[id]))
+                .Select(id => Program.ParticleReleaseTimeSeconds[id])
+                .ToArray();
+            double[] snapshots = EnumerateSnapshotTimes().ToArray();
+            int meteoWindows = Math.Max(1, Program.MeteoTimeSer?.Count ?? 0);
+            double[] meteorologicalBoundaries = Enumerable.Range(1, meteoWindows)
+                .Select(window => Math.Min(Program.DenseColumnTotalSimulationSeconds, window * (double)Program.TAUS))
+                .ToArray();
+            GlobalBoundaries = BuildGlobalBoundaries(
+                Program.DenseColumnTotalSimulationSeconds,
+                Program.ExactTimeMaxIntegrationStepSeconds,
+                releases,
+                snapshots,
+                meteorologicalBoundaries);
+            NextBoundaryIndex = 0;
+            DeterminismLayers.Clear();
+            DriverCompleted = false;
+            DriverInitialized = true;
+
+            string info = $"Synchronized particle driver initialized: particles={Program.NTEILMAX}, boundaries={GlobalBoundaries.Length}, logical_partitions={Program.DenseColumnLogicalPartitionCount}.";
+            Console.WriteLine(info);
+            ProgramWriters.LogfileGralCoreWrite(info);
+        }
+
+        private static void ProcessSynchronizedBoundary(double targetTime)
+        {
+            Program.DenseColumnSynchronizedTargetTimeSeconds = targetTime;
+
+            // 1. Advance particles that existed immediately before this boundary.
+            RunFixedPartitions(particleId =>
+            {
+                ParticleIntegrationState state = ParticleStates[particleId];
+                if (state != null && state.Initialized && state.Active && state.TimeSeconds < targetTime - BoundaryTolerance)
+                    AdvanceParticleTo(state, targetTime);
+            });
+
+            // 2. Apply all release events at this exact time, in fixed partition/ID order.
+            RunFixedPartitions(particleId =>
+            {
+                if (ParticleStates[particleId] != null || Program.ParticleSource[particleId] == 0)
+                    return;
+                double release = Program.ParticleReleaseTimeSeconds[particleId];
+                if (Math.Abs(release - targetTime) > BoundaryTolerance)
+                    return;
+
+                ParticleIntegrationState state = Zeitschleife.InitializeParticleState(particleId);
+                ParticleStates[particleId] = state;
+                if (!state.MoveOneNumericalStep())
+                    throw new InvalidOperationException($"Particle {particleId} failed during InitializeParticleState().");
+                AssertParticleAtTarget(state, targetTime);
+            });
+
+            // 3. Build and atomically publish the immutable instantaneous column.
+            DenseColumnSnapshot nextSnapshot = BuildSnapshotFromCurrentParticles(targetTime);
+            Volatile.Write(ref PublishedSnapshot, nextSnapshot);
+
+            // 4. Record this time's immutable snapshot after release and column publication.
+            if (IsSnapshotTime(targetTime) && Program.Enable3DSnapshots)
+                RecordDeterministicSnapshot(targetTime);
+
+            DeterminismLayers.Add(BuildDeterminismLayer(targetTime, nextSnapshot));
+        }
+
+        private static void AdvanceParticleTo(ParticleIntegrationState state, double targetTime)
+        {
+            while (state.Active && !state.Completed && state.TimeSeconds < targetTime - BoundaryTolerance)
+            {
+                if (!state.MoveOneNumericalStep())
+                    break;
+            }
+            if (state.Active)
+                AssertParticleAtTarget(state, targetTime);
+        }
+
+        private static void AssertParticleAtTarget(ParticleIntegrationState state, double targetTime)
+        {
+            if (Math.Abs(state.TimeSeconds - targetTime) > Math.Max(BoundaryTolerance, Math.Abs(targetTime) * 1e-10))
+                throw new InvalidOperationException(
+                    $"Particle {state.ParticleId} did not stop on the global boundary: clock={state.TimeSeconds:G17}, target={targetTime:G17}.");
+        }
+
+        private static void RunFixedPartitions(Action<int> action)
+        {
+            DeterministicPartitionAccumulator[] accumulators = new DeterministicPartitionAccumulator[Program.DenseColumnLogicalPartitionCount];
+            for (int partition = 0; partition < accumulators.Length; partition++)
+                accumulators[partition] = new DeterministicPartitionAccumulator();
+
+            Parallel.For(0, Program.DenseColumnLogicalPartitionCount, Program.pOptions, partition =>
+            {
+                DenseColumnDeterministicReduction.Enter(accumulators[partition]);
+                try
+                {
+                    for (int particleId = partition + 1; particleId <= Program.NTEILMAX;
+                        particleId += Program.DenseColumnLogicalPartitionCount)
+                    {
+                        action(particleId);
+                    }
+                }
+                finally
+                {
+                    DenseColumnDeterministicReduction.Exit();
+                }
+            });
+            DenseColumnDeterministicReduction.MergeFixedOrder(accumulators, WindowSums, WindowMaxima);
+        }
+
+        private static void RecordTransientConcentrationAtWindowEnd(double timeSeconds)
+        {
+            RunFixedPartitions(particleId =>
+            {
+                ParticleIntegrationState owner = ParticleStates[particleId];
+                if (owner == null || !owner.Active || owner.Completed ||
+                    Program.ParticleMode[particleId] >= Consts.DepoOnly ||
+                    Math.Abs(owner.TimeSeconds - timeSeconds) > BoundaryTolerance)
+                    return;
+
+                double x = Program.Xcoord[particleId];
+                double y = Program.YCoord[particleId];
+                int cellX = (int)((x - Program.IKOOAGRAL) / Program.DXK) + 1;
+                int cellY = (int)((y - Program.JKOOAGRAL) / Program.DYK) + 1;
+                if (cellX < 1 || cellX > Program.NII || cellY < 1 || cellY > Program.NJJ)
+                    return;
+                float terrain = Program.Topo == Consts.TerrainAvailable ? Program.AHK[cellX][cellY] : 0f;
+                int sourceGroup = Program.SourceGroups.IndexOf(Program.ParticleSG[particleId]);
+                if (sourceGroup < 0)
+                    return;
+                TransientConcentration.Conz5dZeitschleife(
+                    Consts.ParticleNotReflected,
+                    Program.ZCoord[particleId],
+                    terrain,
+                    Program.ParticleMass[particleId],
+                    Program.DXK * Program.DYK,
+                    0f,
+                    x - Program.IKOOAGRAL,
+                    y - Program.JKOOAGRAL,
+                    sourceGroup);
+            });
+        }
+
+        private static DenseColumnSnapshot BuildSnapshotFromCurrentParticles(double targetTime)
+        {
+            List<DenseColumnParticleSample> samples = new List<DenseColumnParticleSample>();
+            for (int particleId = 1; particleId <= Program.NTEILMAX; particleId++)
+            {
+                ParticleIntegrationState owner = ParticleStates[particleId];
+                if (owner == null || !owner.Initialized || !owner.Active || owner.Completed)
+                    continue;
+                if (Math.Abs(owner.TimeSeconds - targetTime) > BoundaryTolerance)
+                    throw new InvalidOperationException($"Active particle {particleId} is not synchronized at t={targetTime:G17}.");
+
+                double x = Program.Xcoord[particleId];
+                double y = Program.YCoord[particleId];
+                int cellX = (int)((x - Program.IKOOAGRAL) / Program.DXK) + 1;
+                int cellY = (int)((y - Program.JKOOAGRAL) / Program.DYK) + 1;
+                bool inDomain = cellX >= 1 && cellX <= Program.NII && cellY >= 1 && cellY <= Program.NJJ;
+                float terrain = inDomain && Program.Topo == Consts.TerrainAvailable
+                    ? Program.AHK[cellX][cellY]
+                    : 0f;
+                Program.DenseGasState denseState = Program.DenseStates[particleId];
+                samples.Add(new DenseColumnParticleSample(
+                    particleId,
+                    cellX,
+                    cellY,
+                    owner.TimeSeconds,
+                    Program.ZCoord[particleId] - terrain,
+                    denseState.rhoBulk,
+                    Program.ParticleMass[particleId],
+                    inDomain && Program.ParticleSource[particleId] != 0,
+                    denseState.phase));
+            }
+
+            return DenseColumnSnapshot.Build(
+                Math.Max(2, Program.NII + 2),
+                Math.Max(2, Program.NJJ + 2),
+                targetTime,
+                Program.DenseColumnSmooth3x3,
+                samples);
+        }
+
+        private static IEnumerable<double> EnumerateSnapshotTimes()
+        {
+            if (!double.IsFinite(Program.SnapshotStartSeconds) ||
+                !double.IsFinite(Program.SnapshotEndSeconds) ||
+                !double.IsFinite(Program.SnapshotIntervalSeconds) ||
+                Program.SnapshotIntervalSeconds <= 0.0)
+                yield break;
+
+            long count = checked((long)Math.Floor(
+                (Program.SnapshotEndSeconds - Program.SnapshotStartSeconds) /
+                Program.SnapshotIntervalSeconds + 1e-9) + 1L);
+            for (long frame = 0; frame < count; frame++)
+                yield return Program.SnapshotStartSeconds + frame * Program.SnapshotIntervalSeconds;
+        }
+
+        private static bool IsSnapshotTime(double timeSeconds)
+        {
+            if (timeSeconds < Program.SnapshotStartSeconds - BoundaryTolerance ||
+                timeSeconds > Program.SnapshotEndSeconds + BoundaryTolerance)
+                return false;
+            double frame = (timeSeconds - Program.SnapshotStartSeconds) / Program.SnapshotIntervalSeconds;
+            return Math.Abs(frame - Math.Round(frame)) <= 1e-9;
+        }
+
+        private static void RecordDeterministicSnapshot(double sampleTime)
+        {
+            List<ExactTimeParticleRecord> records = new List<ExactTimeParticleRecord>();
+            for (int particleId = 1; particleId <= Program.NTEILMAX; particleId++)
+            {
+                ParticleIntegrationState owner = ParticleStates[particleId];
+                if (owner == null || !owner.Active || owner.Completed || Program.ParticleMode[particleId] >= Consts.DepoOnly)
+                    continue;
+                double x = Program.Xcoord[particleId];
+                double y = Program.YCoord[particleId];
+                int cellX = (int)((x - Program.IKOOAGRAL) / Program.DXK) + 1;
+                int cellY = (int)((y - Program.JKOOAGRAL) / Program.DYK) + 1;
+                float terrain = cellX >= 1 && cellX <= Program.NII && cellY >= 1 && cellY <= Program.NJJ && Program.Topo == Consts.TerrainAvailable
+                    ? Program.AHK[cellX][cellY]
+                    : 0f;
+                records.Add(new ExactTimeParticleRecord(
+                    particleId,
+                    Program.ZCoord[particleId],
+                    terrain,
+                    Program.ParticleMass[particleId],
+                    x - Program.IKOOAGRAL,
+                    y - Program.JKOOAGRAL));
+            }
+            ExactTimeSnapshotManager.RecordDeterministicFrame(sampleTime, records);
+        }
+
+        private static DeterminismLayerRecord BuildDeterminismLayer(double timeSeconds, DenseColumnSnapshot snapshot)
+        {
+            int active = 0;
+            using IncrementalHash particleHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            byte[] particleRecord = new byte[256];
+            for (int particleId = 1; particleId <= Program.NTEILMAX; particleId++)
+            {
+                ParticleIntegrationState owner = ParticleStates[particleId];
+                bool isActive = owner != null && owner.Active && !owner.Completed;
+                if (isActive) active++;
+                int offset = 0;
+                WriteInt32(particleRecord, ref offset, particleId);
+                WriteByte(particleRecord, ref offset, isActive ? (byte)1 : (byte)0);
+                WriteInt32(particleRecord, ref offset, Program.ParticleSource[particleId]);
+                WriteDouble(particleRecord, ref offset, Program.Xcoord[particleId]);
+                WriteDouble(particleRecord, ref offset, Program.YCoord[particleId]);
+                WriteSingle(particleRecord, ref offset, Program.ZCoord[particleId]);
+                WriteDouble(particleRecord, ref offset, Program.ParticleMass[particleId]);
+                WriteDouble(particleRecord, ref offset, Program.ParticleClockSeconds[particleId]);
+                bool hasTurbulenceState = Program.ParticleTurbInitialized != null &&
+                    particleId < Program.ParticleTurbInitialized.Length;
+                WriteByte(particleRecord, ref offset, hasTurbulenceState ? (byte)1 : (byte)0);
+                if (hasTurbulenceState)
+                {
+                    WriteByte(particleRecord, ref offset, Program.ParticleTurbInitialized[particleId] ? (byte)1 : (byte)0);
+                    WriteSingle(particleRecord, ref offset, Program.ParticleVelX[particleId]);
+                    WriteSingle(particleRecord, ref offset, Program.ParticleVelY[particleId]);
+                    WriteSingle(particleRecord, ref offset, Program.ParticleVelZ[particleId]);
+                    WriteUInt32(particleRecord, ref offset, Program.ParticleRngW[particleId]);
+                    WriteUInt32(particleRecord, ref offset, Program.ParticleRngZ[particleId]);
+                    WriteSingle(particleRecord, ref offset, Program.ParticleAgeSeconds[particleId]);
+                }
+                bool hasDenseState = Program.DenseStates != null && particleId < Program.DenseStates.Length;
+                WriteByte(particleRecord, ref offset, hasDenseState ? (byte)1 : (byte)0);
+                if (hasDenseState)
+                    WriteDenseStateRecord(particleRecord, ref offset, Program.DenseStates[particleId]);
+                particleHash.AppendData(particleRecord.AsSpan(0, offset));
+            }
+
+            using IncrementalHash columnHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            foreach ((int cellId, double sumH, double sumRho, int count) in snapshot.EnumerateRawCells())
+            {
+                AppendInt32(columnHash, cellId);
+                AppendDouble(columnHash, sumH);
+                AppendDouble(columnHash, sumRho);
+                AppendInt32(columnHash, count);
+            }
+
+            return new DeterminismLayerRecord
+            {
+                time_s = timeSeconds,
+                particle_state_sha256 = Convert.ToHexString(particleHash.GetHashAndReset()).ToLowerInvariant(),
+                dense_column_sha256 = Convert.ToHexString(columnHash.GetHashAndReset()).ToLowerInvariant(),
+                active_particles = active,
+                dense_column_particles = snapshot.ContributingParticleCount,
+                local_fallback_count = CurrentDenseColumnLocalFallbackCount()
+            };
+        }
+
+        private static long CurrentDenseColumnLocalFallbackCount()
+        {
+            long materialized = Interlocked.Read(ref Program.DenseColumnLocalFallbackCount);
+            DeterministicReductionKey key = new DeterministicReductionKey(
+                DeterministicReductionField.Counter,
+                (int)DeterministicCounter.DenseColumnLocalFallback);
+            if (!WindowSums.TryGetValue(key, out KahanSum pending))
+                return materialized;
+            return checked(materialized + (long)Math.Round(pending.Value));
+        }
+
+        private static void WriteDenseStateRecord(Span<byte> buffer, ref int offset, Program.DenseGasState state)
+        {
+            WriteSingle(buffer, ref offset, state.rhoBulk); WriteSingle(buffer, ref offset, state.cloudDepth);
+            WriteSingle(buffer, ref offset, state.halfWidthX); WriteSingle(buffer, ref offset, state.halfWidthY);
+            WriteSingle(buffer, ref offset, state.up); WriteSingle(buffer, ref offset, state.vp); WriteSingle(buffer, ref offset, state.wp);
+            WriteByte(buffer, ref offset, (byte)state.phase); WriteSingle(buffer, ref offset, state.spreadAngle); WriteSingle(buffer, ref offset, state.Ug);
+            WriteByte(buffer, ref offset, state.spreadActive ? (byte)1 : (byte)0);
+            WriteByte(buffer, ref offset, state.hitGroundOnce ? (byte)1 : (byte)0);
+            WriteSingle(buffer, ref offset, state.lastRelax);
+            WriteSingle(buffer, ref offset, state.denseAge); WriteSingle(buffer, ref offset, state.groundSpreadAge);
+            WriteSingle(buffer, ref offset, state.passiveCandidateAge); WriteSingle(buffer, ref offset, state.passiveDecayAge);
+            WriteByte(buffer, ref offset, state.passiveDecayActive ? (byte)1 : (byte)0);
+            WriteSingle(buffer, ref offset, state.spreadDirX); WriteSingle(buffer, ref offset, state.spreadDirY);
+            WriteSingle(buffer, ref offset, state.HbulkLocal); WriteSingle(buffer, ref offset, state.RhoBulkLocal);
+            WriteSingle(buffer, ref offset, state.BbulkLocal); WriteInt32(buffer, ref offset, state.ColumnCount);
+        }
+
+        private static void WriteByte(Span<byte> buffer, ref int offset, byte value)
+        {
+            buffer[offset++] = value;
+        }
+
+        private static void WriteInt32(Span<byte> buffer, ref int offset, int value)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(buffer.Slice(offset, 4), value);
+            offset += 4;
+        }
+
+        private static void WriteUInt32(Span<byte> buffer, ref int offset, uint value)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.Slice(offset, 4), value);
+            offset += 4;
+        }
+
+        private static void WriteSingle(Span<byte> buffer, ref int offset, float value)
+        {
+            WriteInt32(buffer, ref offset, BitConverter.SingleToInt32Bits(value));
+        }
+
+        private static void WriteDouble(Span<byte> buffer, ref int offset, double value)
+        {
+            BinaryPrimitives.WriteInt64LittleEndian(buffer.Slice(offset, 8), BitConverter.DoubleToInt64Bits(value));
+            offset += 8;
+        }
+
+        private static void AppendInt32(IncrementalHash hash, int value)
+        {
+            Span<byte> buffer = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32LittleEndian(buffer, value);
+            hash.AppendData(buffer);
+        }
+
+        private static void AppendDouble(IncrementalHash hash, double value)
+        {
+            Span<byte> buffer = stackalloc byte[8];
+            BinaryPrimitives.WriteInt64LittleEndian(buffer, BitConverter.DoubleToInt64Bits(value));
+            hash.AppendData(buffer);
+        }
+
+        private static void FinalizeParticleStates()
+        {
+            Program.DenseColumnSynchronizedTargetTimeSeconds = Program.DenseColumnTotalSimulationSeconds;
+            RunFixedPartitions(particleId =>
+            {
+                ParticleIntegrationState state = ParticleStates[particleId];
+                if (state == null)
+                    return;
+                if (!state.Completed)
+                    state.MoveOneNumericalStep();
+                state.Dispose();
+            });
+        }
+
+        private static void WriteDeterminismManifest(bool completed, bool aborted, string error)
+        {
+            object manifest = new
+            {
+                format = "GRAL DenseColumn Determinism Manifest",
+                format_version = 1,
+                dense_column_coupling_mode = Program.DenseColumnCouplingMode.ToString(),
+                synchronization_step_s = Program.DenseColumnEffectiveTimeStepSeconds,
+                total_simulation_s = Program.DenseColumnTotalSimulationSeconds,
+                averaging = "ParticleCount",
+                dense_column_smooth_3x3 = Program.DenseColumnSmooth3x3,
+                logical_partitions = Program.DenseColumnLogicalPartitionCount,
+                max_proc = Program.pOptions.MaxDegreeOfParallelism,
+                cross_core_deterministic = Program.DenseColumnCrossCoreDeterministic,
+                completed,
+                aborted,
+                error,
+                layers = DeterminismLayers
+            };
+            string path = Path.Combine(Environment.CurrentDirectory, "determinism_manifest.json");
+            string temporary = path + ".tmp";
+            File.WriteAllText(temporary, JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }) + Environment.NewLine);
+            File.Move(temporary, path, true);
+        }
+
         internal static void LogEffectiveConfiguration(string status)
         {
             string effectiveStep = Program.DenseColumnCouplingMode == Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous
@@ -429,6 +1267,20 @@ namespace GRAL_2001
                 $"local_fallback_count={Interlocked.Read(ref Program.DenseColumnLocalFallbackCount)}";
             Console.WriteLine(info);
             ProgramWriters.LogfileGralCoreWrite(info);
+
+            string fingerprintPath = Path.Combine(Environment.CurrentDirectory, "gral_build_fingerprint.txt");
+            File.AppendAllLines(fingerprintPath, new[]
+            {
+                $"DenseColumn[{status}].CouplingMode={Program.DenseColumnCouplingMode}",
+                $"DenseColumn[{status}].EffectiveTimeStepSeconds={Program.DenseColumnEffectiveTimeStepSeconds.ToString("G17", CultureInfo.InvariantCulture)}",
+                $"DenseColumn[{status}].TotalSimulationSeconds={Program.DenseColumnTotalSimulationSeconds.ToString("G17", CultureInfo.InvariantCulture)}",
+                $"DenseColumn[{status}].Averaging=ParticleCount",
+                $"DenseColumn[{status}].Smooth3x3={Program.DenseColumnSmooth3x3.ToString().ToLowerInvariant()}",
+                $"DenseColumn[{status}].LogicalPartitions={Program.DenseColumnLogicalPartitionCount}",
+                $"DenseColumn[{status}].MaxProc={Program.pOptions.MaxDegreeOfParallelism}",
+                $"DenseColumn[{status}].CrossCoreDeterministic={Program.DenseColumnCrossCoreDeterministic.ToString().ToLowerInvariant()}",
+                $"DenseColumn[{status}].LocalFallbackCount={Interlocked.Read(ref Program.DenseColumnLocalFallbackCount)}"
+            });
         }
 
         internal static DenseColumnPhysicsInputs ResolvePhysicsInputs(
@@ -450,7 +1302,7 @@ namespace GRAL_2001
                 return new DenseColumnPhysicsInputs(true, true, false, MathF.Max(Program.DenseGroundEps, column.H),
                     column.RhoBulk, column.BuoyancyExcess, column.ParticleCount);
 
-            Interlocked.Increment(ref Program.DenseColumnLocalFallbackCount);
+            DenseColumnDeterministicReduction.IncrementDenseColumnLocalFallback();
             return new DenseColumnPhysicsInputs(true, true, true, localH, localRho, localExcess, 0);
         }
 
@@ -580,6 +1432,39 @@ namespace GRAL_2001
             DenseColumnPhysicsInputs neutral = ResolvePhysicsInputs(state, pooled, rhoAir);
             if (neutral.DenseFeedbackActive)
                 throw new InvalidDataException("Neutral phase retained dense-column feedback.");
+
+            Program.DenseColumnCouplingModeKind savedCouplingMode = Program.DenseColumnCouplingMode;
+            int savedGasBuoyancyMode = Program.GasBuoyancyMode;
+            try
+            {
+                Program.DenseColumnCouplingMode = Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous;
+                Program.GasBuoyancyMode = 1;
+                state.spreadActive = true;
+                state.passiveDecayActive = true;
+                state.up = 4f;
+                state.vp = 5f;
+                state.wp = 6f;
+                state.Ug = 7f;
+                float ux = 1f;
+                float uy = 2f;
+                float uz = 3f;
+                Zeitschleife.ApplyDenseLightBuoyancy(ref ux, ref uy, ref uz, ref state,
+                    0.5f, 1f, 0f, 0.25f);
+                AssertNear(1.0, ux, 0.0, "Neutral kernel ux");
+                AssertNear(2.0, uy, 0.0, "Neutral kernel uy");
+                AssertNear(3.0, uz, 0.0, "Neutral kernel uz");
+                AssertNear(0.0, state.up, 0.0, "Neutral kernel up");
+                AssertNear(0.0, state.vp, 0.0, "Neutral kernel vp");
+                AssertNear(0.0, state.wp, 0.0, "Neutral kernel wp");
+                AssertNear(0.0, state.Ug, 0.0, "Neutral kernel Ug");
+                if (state.spreadActive || state.passiveDecayActive)
+                    throw new InvalidDataException("Neutral kernel retained a dense-gas activity flag.");
+            }
+            finally
+            {
+                Program.DenseColumnCouplingMode = savedCouplingMode;
+                Program.GasBuoyancyMode = savedGasBuoyancyMode;
+            }
 
             DenseColumnSnapshot beforeRelease = DenseColumnSnapshot.Build(6, 6, 0.999, true, samples);
             AssertEqual(0, beforeRelease.ContributingParticleCount, "future-state exclusion");
