@@ -178,9 +178,24 @@ namespace GRAL_2001
 
         static void Main(string[] args)
         {
+            if (DenseColumnRuntime.TryHandleCommand(args, out int denseColumnCommandExitCode))
+            {
+                Environment.ExitCode = denseColumnCommandExitCode;
+                return;
+            }
+
             if (ExactTimeSnapshotConverter.TryHandleCommand(args, out int converterExitCode))
             {
                 Environment.ExitCode = converterExitCode;
+                return;
+            }
+
+            // This guard intentionally precedes every GRAL output-file mutation, including
+            // Problemreport_GRAL.txt deletion and Logfile_GRALCore creation.
+            if (!DenseColumnRuntime.TryValidateBeforeAnyOutput(out string denseColumnPreflightError))
+            {
+                Console.Error.WriteLine("[ERR] " + denseColumnPreflightError);
+                Environment.ExitCode = 2;
                 return;
             }
 
@@ -305,6 +320,12 @@ namespace GRAL_2001
                     $"AssemblySHA256={assemblySha256}",
                     $"AssemblyInformationalVersion={informationalVersion}",
                     $"MaxDegreeOfParallelism={pOptions.MaxDegreeOfParallelism}",
+                    $"DenseColumnCouplingMode={DenseColumnCouplingMode}",
+                    $"DenseColumnEffectiveTimeStepSeconds={DenseColumnEffectiveTimeStepSeconds}",
+                    $"DenseColumnTotalSimulationSeconds={DenseColumnTotalSimulationSeconds}",
+                    $"DenseColumnAveraging=ParticleCount",
+                    $"DenseColumnLogicalPartitions={DenseColumnLogicalPartitionCount}",
+                    $"DenseColumnCrossCoreDeterministic={DenseColumnCrossCoreDeterministic}",
                     $"GasBuoyancyMode={GasBuoyancyMode}",
                     $"Dense20260625CompatibilityMode={Dense20260625CompatibilityMode}",
                     $"UseDenseGasMicroSpray={UseDenseGasMicroSpray}",
@@ -385,6 +406,7 @@ namespace GRAL_2001
             Console.WriteLine($"GasDensityRatio0={GasDensityRatio0}, DenseVertCoeff={DenseVertCoeff}, DenseMixFactor={DenseMixFactor}, DenseEntrainmentFactor={DenseEntrainmentFactor}");
             Console.WriteLine($"UseExplicitExitVelocityDirection={UseExplicitExitVelocityDirection}"); //20260521 1852 expose explicit point-source velocity switch at startup
             Console.WriteLine($"Dense20260625CompatibilityMode={Dense20260625CompatibilityMode}, PersistParticleTurbulenceStateAcrossTaus={PersistParticleTurbulenceStateAcrossTaus}");
+            Console.WriteLine($"DenseColumnCouplingMode={DenseColumnCouplingMode}");
             Console.WriteLine($"UseDenseVolumeSourceFootprint={UseDenseVolumeSourceFootprint}, UseDenseVolumeSourceAdvectionScaling={UseDenseVolumeSourceAdvectionScaling}");
             Console.WriteLine($"UseVolumeNeutralSpread={UseVolumeNeutralSpread}, VolumeNeutralSpreadCoeff={VolumeNeutralSpreadCoeff}, VolumeNeutralSpreadMaxStepFrac={VolumeNeutralSpreadMaxStepFrac}");
 
@@ -672,6 +694,20 @@ namespace GRAL_2001
 
             ConfigurePgtStdDeviationV();
 
+            try
+            {
+                DenseColumnRuntime.ValidateEffectiveConfiguration();
+                DenseColumnRuntime.LogEffectiveConfiguration("startup");
+            }
+            catch (Exception ex)
+            {
+                string error = "Dense-column configuration failed: " + ex.Message;
+                Console.WriteLine("[ERR] " + error);
+                ProgramWriters.LogfileProblemreportWrite(error);
+                Environment.ExitCode = 2;
+                return;
+            }
+
             ExactTimeEventModeEnabled = SnapshotSamplingMode == SnapshotSamplingModeKind.ExactTime;
             if (ExactTimeEventModeEnabled)
             {
@@ -683,8 +719,8 @@ namespace GRAL_2001
                         throw new InvalidDataException("SnapshotSamplingMode=ExactTime requires transient GRAL mode.");
                     if (!ContinuousTraj)
                         throw new InvalidDataException("SnapshotSamplingMode=ExactTime requires ContinuousTraj=true.");
-                    if (TAUS < 300)
-                        throw new InvalidDataException($"ExactTime event mode requires TAUS >= 300 s; configured TAUS={TAUS} s.");
+                    if (!float.IsFinite(TAUS) || TAUS <= 0f)
+                        throw new InvalidDataException($"ExactTime event mode requires a positive finite TAUS; configured TAUS={TAUS} s.");
                     if (IWETstart != 1)
                         throw new InvalidDataException("ExactTime event mode requires a fresh run with IWETstart=1; transient restart files are not supported.");
                     EmissionEventScheduler.RejectLegacyEmissionTimeseriesFile();
@@ -1317,6 +1353,7 @@ namespace GRAL_2001
                 WriteClass.WriteReceptorTimeseries(1);
             }
 
+            DenseColumnRuntime.LogEffectiveConfiguration("complete");
             ProgramWriters.LogfileGralCoreWrite("GRAL simulations finished at: " + DateTime.Now.ToString());
             ProgramWriters.LogfileGralCoreWrite(new String('-', 80));
 
@@ -1680,8 +1717,20 @@ namespace GRAL_2001
                 int inlineComment = val.IndexOf('#'); //20260521 1852 allow timestamped inline comments in densegas.cfg values
                 if (inlineComment >= 0) val = val.Substring(0, inlineComment).Trim(); //20260521 1852 parse value before inline comment
 
+                if (key.Equals("DenseColumnCouplingMode", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        Program.DenseColumnCouplingMode = DenseColumnRuntime.ParseCouplingMode(val);
+                    }
+                    catch (Exception ex)
+                    {
+                        Program.DenseColumnConfigurationError = ex.Message;
+                    }
+                }
+
                 // bools
-                if (key.Equals("UseDenseGasMicroSpray", StringComparison.OrdinalIgnoreCase))
+                else if (key.Equals("UseDenseGasMicroSpray", StringComparison.OrdinalIgnoreCase))
                 {
                     if (TryParseDenseBool(val, out var parsed)) Program.UseDenseGasMicroSpray = parsed;
                 }

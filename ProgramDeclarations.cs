@@ -1512,6 +1512,25 @@ namespace GRAL_2001
             public uint Seed2 { get; }
         }
         // Dense/light gas switches & properties
+        public enum DenseColumnCouplingModeKind : byte
+        {
+            LegacyOnline = 0,
+            SynchronizedInstantaneous = 1
+        }
+
+        /// <summary>
+        /// Dense-column feedback strategy.  LegacyOnline preserves the historical online
+        /// mass-time accumulation.  SynchronizedInstantaneous publishes an immutable
+        /// particle-count-weighted column field at deterministic global time boundaries.
+        /// </summary>
+        public static DenseColumnCouplingModeKind DenseColumnCouplingMode = DenseColumnCouplingModeKind.LegacyOnline;
+        public static string DenseColumnConfigurationError = string.Empty;
+        public const int DenseColumnLogicalPartitionCount = 64;
+        public static double DenseColumnEffectiveTimeStepSeconds = 0.0;
+        public static double DenseColumnTotalSimulationSeconds = 0.0;
+        public static long DenseColumnLocalFallbackCount = 0;
+        public static bool DenseColumnCrossCoreDeterministic = false;
+
         public static int GasBuoyancyMode = 0;     // 0=neutral(default), 1=dense, 2=light (non-thermal)
         public static bool UseDenseGasMicroSpray = true;
         public static float GasMolWeight = 29.0f;  // g/mol; default ~air
