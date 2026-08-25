@@ -32,15 +32,40 @@ ExactTimeMaxIntegrationStepSeconds=0.5
 ```
 
 Exact-time mode requires transient continuous-trajectory operation, a fresh
-run (`IWETstart=1`), and `TAUS >= 300 s`. The output directory must be empty or
-absent; existing output is never overwritten. Set `Enable3DSnapshots=false`
-to benchmark the same event-clock particle integration without the
-concentration accumulator. Setting `SnapshotSamplingMode` to another mode
-retains the legacy release and snapshot behavior.
+run (`IWETstart=1`), and a finite positive `TAUS`. There is no 300 s minimum or
+hard-coded frame count. The total simulated duration is `TAUS` multiplied by
+the number of meteorological time-series rows. The output directory must be
+empty or absent; existing output is never overwritten. Set
+`Enable3DSnapshots=false` to benchmark the same event-clock particle
+integration without the concentration accumulator. Setting
+`SnapshotSamplingMode` to another mode retains the legacy release and snapshot
+behavior.
 
 `ExactTimeMaxIntegrationStepSeconds` is used only by `ExactTime`. It defaults
 to `0.5 s`, accepts a finite value in `(0, 0.5]`, and is the control used for
-the `0.5/0.25/0.125 s` integration-step convergence gate.
+the `0.5/0.25/0.125 s` integration-step convergence gate. With
+`DenseColumnCouplingMode=SynchronizedInstantaneous`, the same value is also
+the DenseColumn rebuild interval; there is no second physical time-step
+parameter.
+
+## Synchronized dense-column coupling
+
+`densegas.cfg` defaults to the historical behavior:
+
+```text
+DenseColumnCouplingMode = LegacyOnline
+```
+
+Deterministic ExactTime dense-gas cases must explicitly select:
+
+```text
+DenseColumnCouplingMode = SynchronizedInstantaneous
+```
+
+The synchronized v1 interface additionally requires `GasBuoyancyMode=1`,
+`reproducible=1`, `DenseColumnSmooth3x3=true`, and the ExactTime/continuous
+trajectory settings above. The complete physical and deterministic contract
+is documented in `DENSE_COLUMN_SYNCHRONIZATION.md`.
 
 ## Emission events
 
@@ -88,6 +113,14 @@ Run the built-in event-clock, 300-frame, mass, compact-format, and C3D tests:
 GRAL.exe snapshots selftest
 ```
 
-This implementation provides 1 Hz simulation-time resolution but is not an
-online time-slice solver: a complete first frame is available only after every
-particle has passed `t=1 s`.
+Run the instantaneous-column analytic, phase-routing, causal-clock,
+arbitrary-duration and compensated-reduction tests:
+
+```text
+GRAL.exe dense-column selftest
+```
+
+In synchronized mode, all existing particles are advanced to the same global
+boundary before the immutable column and frame are published. The asynchronous
+writer receives an already ordered immutable frame and cannot change particle
+integration.
