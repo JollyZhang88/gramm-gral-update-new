@@ -76,11 +76,20 @@ namespace GRAL_2001
             if (!Program.ReceptorsAvailable || Program.ReceptorNumber < 1)
                 throw new InvalidOperationException(
                     "DenseReceptorSamplingMode=ParticlePuffExactTime requires at least one receptor in Receptor.dat.");
-            if (Program.ReceptorX == null || Program.ReceptorY == null || Program.ReceptorZ == null ||
+            if (Program.ReceptorX == null || Program.ReceptorY == null || Program.ReceptorPhysicalZ == null ||
                 Program.ReceptorX.Length <= Program.ReceptorNumber ||
                 Program.ReceptorY.Length <= Program.ReceptorNumber ||
-                Program.ReceptorZ.Length <= Program.ReceptorNumber)
+                Program.ReceptorPhysicalZ.Length <= Program.ReceptorNumber)
                 throw new InvalidOperationException("ParticlePuff receptor coordinate arrays are unavailable.");
+            for (int receptor = 1; receptor <= Program.ReceptorNumber; receptor++)
+            {
+                if (!double.IsFinite(Program.ReceptorX[receptor]) ||
+                    !double.IsFinite(Program.ReceptorY[receptor]) ||
+                    !float.IsFinite(Program.ReceptorPhysicalZ[receptor]) ||
+                    Program.ReceptorPhysicalZ[receptor] < 0f)
+                    throw new InvalidDataException(
+                        $"ParticlePuff receptor {receptor} has a non-finite or negative physical coordinate.");
+            }
 
             OrderedSourceGroups = Program.SourceGroups.Distinct().OrderBy(group => group).ToArray();
             if (OrderedSourceGroups.Length == 0)
@@ -190,7 +199,7 @@ namespace GRAL_2001
                         sample.Mass,
                         Program.ReceptorX[receptor],
                         Program.ReceptorY[receptor],
-                        Program.ReceptorZ[receptor],
+                        Program.ReceptorPhysicalZ[receptor],
                         sample.X,
                         sample.Y,
                         sample.HeightAboveGround,
@@ -408,6 +417,7 @@ namespace GRAL_2001
             double[] savedReceptorX = Program.ReceptorX;
             double[] savedReceptorY = Program.ReceptorY;
             float[] savedReceptorZ = Program.ReceptorZ;
+            float[] savedReceptorPhysicalZ = Program.ReceptorPhysicalZ;
             List<string> savedReceptorNames = Program.ReceptorName;
             List<int> savedSourceGroups = Program.SourceGroups;
             float savedC0x = Program.C0x;
@@ -423,6 +433,7 @@ namespace GRAL_2001
                 Program.ReceptorX = new[] { 0.0, 1.0 };
                 Program.ReceptorY = new[] { 0.0, 2.0 };
                 Program.ReceptorZ = new[] { 0f, 0.5f };
+                Program.ReceptorPhysicalZ = new[] { 0f, 0.4f };
                 Program.ReceptorName = new List<string> { "R1" };
                 Program.SourceGroups = new List<int> { 7 };
                 Program.C0x = 3f;
@@ -473,6 +484,7 @@ namespace GRAL_2001
                 Program.ReceptorX = savedReceptorX;
                 Program.ReceptorY = savedReceptorY;
                 Program.ReceptorZ = savedReceptorZ;
+                Program.ReceptorPhysicalZ = savedReceptorPhysicalZ;
                 Program.ReceptorName = savedReceptorNames;
                 Program.SourceGroups = savedSourceGroups;
                 Program.C0x = savedC0x;

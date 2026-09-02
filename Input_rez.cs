@@ -55,6 +55,7 @@ namespace GRAL_2001
                                     Array.Resize(ref Program.ReceptorX, Program.ReceptorNumber + 1);
                                     Array.Resize(ref Program.ReceptorY, Program.ReceptorNumber + 1);
                                     Array.Resize(ref Program.ReceptorZ, Program.ReceptorNumber + 1);
+                                    Array.Resize(ref Program.ReceptorPhysicalZ, Program.ReceptorNumber + 1);
                                     Array.Resize(ref Program.ReceptorIInd, Program.ReceptorNumber + 1);
                                     Array.Resize(ref Program.ReceptorJInd, Program.ReceptorNumber + 1);
                                     Array.Resize(ref Program.ReceptorKInd, Program.ReceptorNumber + 1);
@@ -67,6 +68,7 @@ namespace GRAL_2001
                                 Program.ReceptorX[block] = Convert.ToDouble(text[1].Replace(".", Program.Decsep));
                                 Program.ReceptorY[block] = Convert.ToDouble(text[2].Replace(".", Program.Decsep));
                                 Program.ReceptorZ[block] = Convert.ToSingle(text[3].Replace(".", Program.Decsep));
+                                Program.ReceptorPhysicalZ[block] = Program.ReceptorZ[block];
                                 if (text.Length > 4)
                                 {
                                     Program.ReceptorName.Add(text[4]);

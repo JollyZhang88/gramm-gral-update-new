@@ -546,6 +546,12 @@ namespace GRAL_2001
         ///</summary>
         public static float[] ReceptorZ = new float[1];
         ///<summary>
+        ///Unmodified receptor height above ground from Receptor.dat.  The legacy
+        ///grid-residence operator may raise ReceptorZ to half a grid layer;
+        ///ParticlePuffExactTime must retain the physical sensor coordinate.
+        ///</summary>
+        public static float[] ReceptorPhysicalZ = new float[1];
+        ///<summary>
         ///is the receptor nearby a building?
         ///</summary>
         public static bool[] ReceptorNearbyBuilding = new bool[1];

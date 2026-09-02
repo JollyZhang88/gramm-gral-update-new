@@ -199,6 +199,7 @@ namespace GRAL_2001
             ParticleVsed = null;
             ParticleVdep = null;
             ParticleMode = null;
+            ReceptorPhysicalZ = null;
             DenseColumnSumWeight = null; // 20260625 cleanup dense column weights
 
             DIV = null;

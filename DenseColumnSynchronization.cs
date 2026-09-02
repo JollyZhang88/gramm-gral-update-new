@@ -634,6 +634,60 @@ namespace GRAL_2001
             new Dictionary<DeterministicReductionKey, double>();
         private static bool DriverInitialized;
         private static bool DriverCompleted;
+        private static LayerParticlePhysicsDiagnostics[] LayerPhysicsDiagnostics =
+            Array.Empty<LayerParticlePhysicsDiagnostics>();
+        private static long PreviousLayerFallbackCount;
+
+        private struct LayerParticlePhysicsDiagnostics
+        {
+            internal bool HasInternalStep;
+            internal double MinimumInternalStep;
+            internal double MaximumUgPhysical;
+            internal long CflLimitedCount;
+            internal long LeeSampleCount;
+            internal double LeeFactorMinimum;
+            internal double LeeFactorMaximum;
+            internal KahanSum LeeFactorSum;
+            internal double RiStarMinimum;
+            internal double RiStarMaximumFinite;
+            internal bool RiStarHasFinite;
+            internal bool RiStarHasInfinity;
+        }
+
+        private readonly struct LayerPhysicsSummary
+        {
+            internal LayerPhysicsSummary(
+                double? minimumInternalStep,
+                double? maximumUgPhysical,
+                long cflLimitedCount,
+                double? leeFactorMinimum,
+                double? leeFactorMean,
+                double? leeFactorMaximum,
+                double? riStarMinimum,
+                double? riStarMaximumFinite,
+                bool riStarHasInfinity)
+            {
+                MinimumInternalStep = minimumInternalStep;
+                MaximumUgPhysical = maximumUgPhysical;
+                CflLimitedCount = cflLimitedCount;
+                LeeFactorMinimum = leeFactorMinimum;
+                LeeFactorMean = leeFactorMean;
+                LeeFactorMaximum = leeFactorMaximum;
+                RiStarMinimum = riStarMinimum;
+                RiStarMaximumFinite = riStarMaximumFinite;
+                RiStarHasInfinity = riStarHasInfinity;
+            }
+
+            internal double? MinimumInternalStep { get; }
+            internal double? MaximumUgPhysical { get; }
+            internal long CflLimitedCount { get; }
+            internal double? LeeFactorMinimum { get; }
+            internal double? LeeFactorMean { get; }
+            internal double? LeeFactorMaximum { get; }
+            internal double? RiStarMinimum { get; }
+            internal double? RiStarMaximumFinite { get; }
+            internal bool RiStarHasInfinity { get; }
+        }
 
         private sealed class DeterminismLayerRecord
         {
@@ -644,6 +698,16 @@ namespace GRAL_2001
             public int active_particles { get; set; }
             public int dense_column_particles { get; set; }
             public long local_fallback_count { get; set; }
+            public long local_fallback_count_layer { get; set; }
+            public double? minimum_internal_step_s { get; set; }
+            public double? ug_phys_max_m_s { get; set; }
+            public long cfl_limited_count { get; set; }
+            public double? lee_wind_factor_min { get; set; }
+            public double? lee_wind_factor_mean { get; set; }
+            public double? lee_wind_factor_max { get; set; }
+            public double? lee_ri_star_min { get; set; }
+            public double? lee_ri_star_max_finite { get; set; }
+            public bool lee_ri_star_contains_infinity { get; set; }
         }
 
         internal static bool TryHandleCommand(string[] args, out int exitCode)
@@ -853,6 +917,8 @@ namespace GRAL_2001
                 throw new InvalidOperationException("ExactTime particle release clocks are unavailable.");
 
             ParticleStates = new ParticleIntegrationState[Program.NTEILMAX + 1];
+            LayerPhysicsDiagnostics = new LayerParticlePhysicsDiagnostics[Program.NTEILMAX + 1];
+            PreviousLayerFallbackCount = CurrentDenseColumnLocalFallbackCount();
             DenseExactTimeReceptors.Initialize(Program.NTEILMAX);
             PublishedSnapshot = DenseColumnSnapshot.Empty(Math.Max(2, Program.NII + 2), Math.Max(2, Program.NJJ + 2),
                 0.0, Program.DenseColumnSmooth3x3);
@@ -938,6 +1004,74 @@ namespace GRAL_2001
             }
             if (state.Active)
                 AssertParticleAtTarget(state, targetTime);
+        }
+
+        /// <summary>
+        /// Records observation-only layer diagnostics in a particle-owned slot.
+        /// The values are never read by a physics path and therefore cannot alter
+        /// trajectory or random-number state.
+        /// </summary>
+        internal static void RecordNumericalStepDiagnostics(
+            int particleId,
+            float internalTimeStep,
+            float ugPhysical,
+            float leeWindFactor,
+            float leeRiStar,
+            bool cflLimited)
+        {
+            if (!DriverInitialized || particleId <= 0 || particleId >= LayerPhysicsDiagnostics.Length)
+                return;
+            if (!float.IsFinite(internalTimeStep) || internalTimeStep <= 0f ||
+                !float.IsFinite(ugPhysical) || ugPhysical < 0f)
+                throw new InvalidDataException(
+                    $"Invalid dense-gas layer diagnostic for particle {particleId}: dt={internalTimeStep}, UgPhys={ugPhysical}.");
+
+            ref LayerParticlePhysicsDiagnostics diagnostics = ref LayerPhysicsDiagnostics[particleId];
+            if (!diagnostics.HasInternalStep)
+            {
+                diagnostics.HasInternalStep = true;
+                diagnostics.MinimumInternalStep = internalTimeStep;
+                diagnostics.MaximumUgPhysical = ugPhysical;
+            }
+            else
+            {
+                diagnostics.MinimumInternalStep = Math.Min(diagnostics.MinimumInternalStep, internalTimeStep);
+                diagnostics.MaximumUgPhysical = Math.Max(diagnostics.MaximumUgPhysical, ugPhysical);
+            }
+            if (cflLimited)
+                diagnostics.CflLimitedCount = checked(diagnostics.CflLimitedCount + 1);
+
+            if (Program.DenseMeanAdvectionMode != Program.DenseMeanAdvectionModeKind.Lee2007Inertia)
+                return;
+            if (!float.IsFinite(leeWindFactor) || leeWindFactor < 0f || leeWindFactor > 1f ||
+                !float.IsFinite(leeRiStar) || leeRiStar < 0f)
+                throw new InvalidDataException(
+                    $"Invalid Lee diagnostic for particle {particleId}: factor={leeWindFactor}, Ri*={leeRiStar}.");
+            if (diagnostics.LeeSampleCount == 0)
+            {
+                diagnostics.LeeFactorMinimum = leeWindFactor;
+                diagnostics.LeeFactorMaximum = leeWindFactor;
+            }
+            else
+            {
+                diagnostics.LeeFactorMinimum = Math.Min(diagnostics.LeeFactorMinimum, leeWindFactor);
+                diagnostics.LeeFactorMaximum = Math.Max(diagnostics.LeeFactorMaximum, leeWindFactor);
+            }
+            if (leeRiStar == float.MaxValue)
+                diagnostics.RiStarHasInfinity = true;
+            else if (!diagnostics.RiStarHasFinite)
+            {
+                diagnostics.RiStarMinimum = leeRiStar;
+                diagnostics.RiStarMaximumFinite = leeRiStar;
+                diagnostics.RiStarHasFinite = true;
+            }
+            else
+            {
+                diagnostics.RiStarMinimum = Math.Min(diagnostics.RiStarMinimum, leeRiStar);
+                diagnostics.RiStarMaximumFinite = Math.Max(diagnostics.RiStarMaximumFinite, leeRiStar);
+            }
+            diagnostics.LeeFactorSum.Add(leeWindFactor);
+            diagnostics.LeeSampleCount = checked(diagnostics.LeeSampleCount + 1);
         }
 
         private static void AssertParticleAtTarget(ParticleIntegrationState state, double targetTime)
@@ -1134,6 +1268,7 @@ namespace GRAL_2001
             DenseColumnSnapshot snapshot,
             string receptorFrameHash)
         {
+            LayerPhysicsSummary physicsSummary = ConsumeLayerPhysicsDiagnostics();
             int active = 0;
             using IncrementalHash particleHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             byte[] particleRecord = new byte[256];
@@ -1180,6 +1315,9 @@ namespace GRAL_2001
                 AppendInt32(columnHash, count);
             }
 
+            long fallbackCount = CurrentDenseColumnLocalFallbackCount();
+            long fallbackCountLayer = checked(fallbackCount - PreviousLayerFallbackCount);
+            PreviousLayerFallbackCount = fallbackCount;
             return new DeterminismLayerRecord
             {
                 time_s = timeSeconds,
@@ -1188,8 +1326,71 @@ namespace GRAL_2001
                 receptor_frame_sha256 = receptorFrameHash ?? string.Empty,
                 active_particles = active,
                 dense_column_particles = snapshot.ContributingParticleCount,
-                local_fallback_count = CurrentDenseColumnLocalFallbackCount()
+                local_fallback_count = fallbackCount,
+                local_fallback_count_layer = fallbackCountLayer,
+                minimum_internal_step_s = physicsSummary.MinimumInternalStep,
+                ug_phys_max_m_s = physicsSummary.MaximumUgPhysical,
+                cfl_limited_count = physicsSummary.CflLimitedCount,
+                lee_wind_factor_min = physicsSummary.LeeFactorMinimum,
+                lee_wind_factor_mean = physicsSummary.LeeFactorMean,
+                lee_wind_factor_max = physicsSummary.LeeFactorMaximum,
+                lee_ri_star_min = physicsSummary.RiStarMinimum,
+                lee_ri_star_max_finite = physicsSummary.RiStarMaximumFinite,
+                lee_ri_star_contains_infinity = physicsSummary.RiStarHasInfinity
             };
+        }
+
+        private static LayerPhysicsSummary ConsumeLayerPhysicsDiagnostics()
+        {
+            bool hasInternalStep = false;
+            double minimumInternalStep = double.PositiveInfinity;
+            double maximumUgPhysical = 0.0;
+            long cflLimitedCount = 0;
+            long leeSampleCount = 0;
+            double leeFactorMinimum = double.PositiveInfinity;
+            double leeFactorMaximum = double.NegativeInfinity;
+            KahanSum leeFactorSum = default;
+            double riStarMinimum = double.PositiveInfinity;
+            double riStarMaximumFinite = double.NegativeInfinity;
+            bool riStarHasFinite = false;
+            bool riStarHasInfinity = false;
+
+            for (int particleId = 1; particleId < LayerPhysicsDiagnostics.Length; particleId++)
+            {
+                LayerParticlePhysicsDiagnostics diagnostics = LayerPhysicsDiagnostics[particleId];
+                LayerPhysicsDiagnostics[particleId] = default;
+                if (!diagnostics.HasInternalStep)
+                    continue;
+                hasInternalStep = true;
+                minimumInternalStep = Math.Min(minimumInternalStep, diagnostics.MinimumInternalStep);
+                maximumUgPhysical = Math.Max(maximumUgPhysical, diagnostics.MaximumUgPhysical);
+                cflLimitedCount = checked(cflLimitedCount + diagnostics.CflLimitedCount);
+                if (diagnostics.LeeSampleCount == 0)
+                    continue;
+
+                leeSampleCount = checked(leeSampleCount + diagnostics.LeeSampleCount);
+                leeFactorMinimum = Math.Min(leeFactorMinimum, diagnostics.LeeFactorMinimum);
+                leeFactorMaximum = Math.Max(leeFactorMaximum, diagnostics.LeeFactorMaximum);
+                leeFactorSum.Add(diagnostics.LeeFactorSum.Value);
+                riStarHasInfinity |= diagnostics.RiStarHasInfinity;
+                if (diagnostics.RiStarHasFinite)
+                {
+                    riStarMinimum = Math.Min(riStarMinimum, diagnostics.RiStarMinimum);
+                    riStarMaximumFinite = Math.Max(riStarMaximumFinite, diagnostics.RiStarMaximumFinite);
+                    riStarHasFinite = true;
+                }
+            }
+
+            return new LayerPhysicsSummary(
+                hasInternalStep ? minimumInternalStep : null,
+                hasInternalStep ? maximumUgPhysical : null,
+                cflLimitedCount,
+                leeSampleCount > 0 ? leeFactorMinimum : null,
+                leeSampleCount > 0 ? leeFactorSum.Value / leeSampleCount : null,
+                leeSampleCount > 0 ? leeFactorMaximum : null,
+                riStarHasFinite ? riStarMinimum : null,
+                riStarHasFinite ? riStarMaximumFinite : null,
+                riStarHasInfinity);
         }
 
         private static long CurrentDenseColumnLocalFallbackCount()
@@ -1282,12 +1483,23 @@ namespace GRAL_2001
             object manifest = new
             {
                 format = "GRAL DenseColumn Determinism Manifest",
-                format_version = 1,
+                format_version = 2,
                 dense_column_coupling_mode = Program.DenseColumnCouplingMode.ToString(),
                 synchronization_step_s = Program.DenseColumnEffectiveTimeStepSeconds,
                 total_simulation_s = Program.DenseColumnTotalSimulationSeconds,
                 averaging = "ParticleCount",
                 dense_column_smooth_3x3 = Program.DenseColumnSmooth3x3,
+                dense_mean_advection_mode = Program.DenseMeanAdvectionMode.ToString(),
+                dense_inertia_coefficient = Program.DenseInertiaCoefficient,
+                dense_gravity_numerics_mode = Program.DenseGravityNumericsMode.ToString(),
+                dense_gravity_cfl = Program.DenseGravityCfl,
+                dense_ug_abort_limit_m_s = Program.DenseUgAbortLimit,
+                dense_spread_factor = Program.DenseSpreadFactor,
+                dense_receptor_sampling_mode = Program.DenseReceptorSamplingMode.ToString(),
+                receptor_exact_time_output = Program.DenseReceptorSamplingMode ==
+                    Program.DenseReceptorSamplingModeKind.ParticlePuffExactTime
+                    ? DenseExactTimeReceptors.OutputFileName
+                    : null,
                 logical_partitions = Program.DenseColumnLogicalPartitionCount,
                 max_proc = Program.pOptions.MaxDegreeOfParallelism,
                 cross_core_deterministic = Program.DenseColumnCrossCoreDeterministic,
@@ -1311,6 +1523,10 @@ namespace GRAL_2001
                 $"DenseColumn status={status}; mode={Program.DenseColumnCouplingMode}; effective_step={effectiveStep}; " +
                 $"total_simulation={Program.DenseColumnTotalSimulationSeconds.ToString("0.###", CultureInfo.InvariantCulture)} s; " +
                 $"averaging=ParticleCount; DenseColumnSmooth3x3={Program.DenseColumnSmooth3x3.ToString().ToLowerInvariant()}; " +
+                $"mean_advection={Program.DenseMeanAdvectionMode}; CI={Program.DenseInertiaCoefficient.ToString("G9", CultureInfo.InvariantCulture)}; " +
+                $"gravity_numerics={Program.DenseGravityNumericsMode}; CFL={Program.DenseGravityCfl.ToString("G9", CultureInfo.InvariantCulture)}; " +
+                $"Ug_abort={Program.DenseUgAbortLimit.ToString("G9", CultureInfo.InvariantCulture)} m/s; " +
+                $"receptor_sampling={Program.DenseReceptorSamplingMode}; " +
                 $"logical_partitions={Program.DenseColumnLogicalPartitionCount}; Max_Proc={Program.pOptions.MaxDegreeOfParallelism}; " +
                 $"cross_core_deterministic={Program.DenseColumnCrossCoreDeterministic.ToString().ToLowerInvariant()}; " +
                 $"local_fallback_count={Interlocked.Read(ref Program.DenseColumnLocalFallbackCount)}";
@@ -1325,6 +1541,12 @@ namespace GRAL_2001
                 $"DenseColumn[{status}].TotalSimulationSeconds={Program.DenseColumnTotalSimulationSeconds.ToString("G17", CultureInfo.InvariantCulture)}",
                 $"DenseColumn[{status}].Averaging=ParticleCount",
                 $"DenseColumn[{status}].Smooth3x3={Program.DenseColumnSmooth3x3.ToString().ToLowerInvariant()}",
+                $"DenseColumn[{status}].MeanAdvectionMode={Program.DenseMeanAdvectionMode}",
+                $"DenseColumn[{status}].InertiaCoefficient={Program.DenseInertiaCoefficient.ToString("G9", CultureInfo.InvariantCulture)}",
+                $"DenseColumn[{status}].GravityNumericsMode={Program.DenseGravityNumericsMode}",
+                $"DenseColumn[{status}].GravityCfl={Program.DenseGravityCfl.ToString("G9", CultureInfo.InvariantCulture)}",
+                $"DenseColumn[{status}].UgAbortLimit={Program.DenseUgAbortLimit.ToString("G9", CultureInfo.InvariantCulture)}",
+                $"DenseColumn[{status}].ReceptorSamplingMode={Program.DenseReceptorSamplingMode}",
                 $"DenseColumn[{status}].LogicalPartitions={Program.DenseColumnLogicalPartitionCount}",
                 $"DenseColumn[{status}].MaxProc={Program.pOptions.MaxDegreeOfParallelism}",
                 $"DenseColumn[{status}].CrossCoreDeterministic={Program.DenseColumnCrossCoreDeterministic.ToString().ToLowerInvariant()}",
@@ -1543,6 +1765,47 @@ namespace GRAL_2001
             catch (InvalidDataException) { rejectedNonFinite = true; }
             if (!rejectedNonFinite)
                 throw new InvalidDataException("NaN accumulator gate did not fail.");
+
+            RunLayerPhysicsDiagnosticsSelfTest();
+        }
+
+        private static void RunLayerPhysicsDiagnosticsSelfTest()
+        {
+            bool savedDriverInitialized = DriverInitialized;
+            LayerParticlePhysicsDiagnostics[] savedDiagnostics = LayerPhysicsDiagnostics;
+            Program.DenseMeanAdvectionModeKind savedMode = Program.DenseMeanAdvectionMode;
+            try
+            {
+                DriverInitialized = true;
+                LayerPhysicsDiagnostics = new LayerParticlePhysicsDiagnostics[4];
+                Program.DenseMeanAdvectionMode = Program.DenseMeanAdvectionModeKind.Lee2007Inertia;
+                RecordNumericalStepDiagnostics(1, 0.25f, 2f, 0.7f, float.MaxValue, true);
+                RecordNumericalStepDiagnostics(1, 0.125f, 3f, 0.8f, 4f, false);
+                RecordNumericalStepDiagnostics(2, 0.5f, 1f, 1f, 0f, true);
+                LayerPhysicsSummary summary = ConsumeLayerPhysicsDiagnostics();
+                AssertNear(0.125, summary.MinimumInternalStep.Value, 0.0, "layer minimum internal step");
+                AssertNear(3.0, summary.MaximumUgPhysical.Value, 0.0, "layer maximum UgPhys");
+                AssertEqual(2, checked((int)summary.CflLimitedCount), "layer CFL limit count");
+                AssertNear(0.7, summary.LeeFactorMinimum.Value, 1e-7, "layer Lee factor minimum");
+                AssertNear((0.7 + 0.8 + 1.0) / 3.0, summary.LeeFactorMean.Value, 1e-7,
+                    "layer Lee factor mean");
+                AssertNear(1.0, summary.LeeFactorMaximum.Value, 0.0, "layer Lee factor maximum");
+                AssertNear(0.0, summary.RiStarMinimum.Value, 0.0, "layer Ri minimum");
+                AssertNear(4.0, summary.RiStarMaximumFinite.Value, 0.0, "layer Ri finite maximum");
+                if (!summary.RiStarHasInfinity)
+                    throw new InvalidDataException("Layer Ri infinity marker was lost.");
+
+                LayerPhysicsSummary empty = ConsumeLayerPhysicsDiagnostics();
+                if (empty.MinimumInternalStep.HasValue || empty.MaximumUgPhysical.HasValue ||
+                    empty.LeeFactorMean.HasValue || empty.CflLimitedCount != 0)
+                    throw new InvalidDataException("Layer diagnostics were not reset after publication.");
+            }
+            finally
+            {
+                DriverInitialized = savedDriverInitialized;
+                LayerPhysicsDiagnostics = savedDiagnostics;
+                Program.DenseMeanAdvectionMode = savedMode;
+            }
         }
 
         private static void AssertNear(double expected, double actual, double tolerance, string name)

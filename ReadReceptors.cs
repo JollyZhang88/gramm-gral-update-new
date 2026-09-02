@@ -48,6 +48,7 @@ namespace GRAL_2001
                             Program.ReceptorX = new double[Program.ReceptorNumber + 1];
                             Program.ReceptorY = new double[Program.ReceptorNumber + 1];
                             Program.ReceptorZ = new float[Program.ReceptorNumber + 1];
+                            Program.ReceptorPhysicalZ = new float[Program.ReceptorNumber + 1];
                             Program.ReceptorIInd = new Int32[Program.ReceptorNumber + 1];
                             Program.ReceptorJInd = new Int32[Program.ReceptorNumber + 1];
                             Program.ReceptorKInd = new Int32[Program.ReceptorNumber + 1];

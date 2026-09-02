@@ -113,6 +113,7 @@ namespace GRAL_2001
                 float inertiaCoefficient = 0.70f;
                 float gravityCfl = 0.50f;
                 float ugAbortLimit = 50.0f;
+                float spreadFactor = 1.0f;
                 int gasMode = 0;
 
                 if (File.Exists("densegas.cfg"))
@@ -133,6 +134,8 @@ namespace GRAL_2001
                             gravityCfl = ParseRequiredFloat(key, value);
                         else if (key.Equals("DenseUgAbortLimit", StringComparison.OrdinalIgnoreCase))
                             ugAbortLimit = ParseRequiredFloat(key, value);
+                        else if (key.Equals("DenseSpreadFactor", StringComparison.OrdinalIgnoreCase))
+                            spreadFactor = ParseRequiredFloat(key, value);
                         else if (key.Equals("GasBuoyancyMode", StringComparison.OrdinalIgnoreCase))
                         {
                             if (!int.TryParse(StripInlineComment(value), NumberStyles.Integer,
@@ -156,6 +159,10 @@ namespace GRAL_2001
                     File.Exists(DenseExactTimeReceptors.OutputFileName))
                     throw new IOException(
                         $"{DenseExactTimeReceptors.OutputFileName} already exists; use a new run directory so prior receptor output is not overwritten.");
+                if (gravityMode == Program.DenseGravityNumericsModeKind.AdaptiveCfl &&
+                    (!float.IsFinite(spreadFactor) || spreadFactor < 0f))
+                    throw new InvalidDataException(
+                        "AdaptiveCfl requires a finite non-negative DenseSpreadFactor.");
                 ValidateRawInDat();
                 ValidateRawSnapshotConfiguration();
                 return true;
@@ -445,6 +452,22 @@ namespace GRAL_2001
                 AssertNear(4.0, neutralWind.Ux, 0.0, "neutral mean Ux");
                 AssertNear(-2.0, neutralWind.Uy, 0.0, "neutral mean Uy");
                 AssertNear(1.0, neutralWind.Factor, 0.0, "neutral mean factor");
+
+                Program.DenseInertiaCoefficient = 1f;
+                MeanAdvectionResult compatibleWind = ComputeMeanAdvection(
+                    4.125f, -2.375f, 2f, 1f, 1f, 0.2f,
+                    Program.DensePhase.GroundSpread, true);
+                if (BitConverter.SingleToInt32Bits(compatibleWind.Ux) != BitConverter.SingleToInt32Bits(4.125f) ||
+                    BitConverter.SingleToInt32Bits(compatibleWind.Uy) != BitConverter.SingleToInt32Bits(-2.375f))
+                    throw new InvalidDataException("CI=1 did not restore the original mean wind bit-for-bit.");
+                float turbulentUxProbe = 1.2345f;
+                float turbulentUyProbe = -0.9876f;
+                _ = ComputeMeanAdvection(
+                    4f, -2f, 2f, 1f, 1f, 0.2f,
+                    Program.DensePhase.GroundSpread, true);
+                if (BitConverter.SingleToInt32Bits(turbulentUxProbe) != BitConverter.SingleToInt32Bits(1.2345f) ||
+                    BitConverter.SingleToInt32Bits(turbulentUyProbe) != BitConverter.SingleToInt32Bits(-0.9876f))
+                    throw new InvalidDataException("Lee mean-wind calculation changed turbulent velocity state.");
             }
             finally
             {
@@ -494,7 +517,66 @@ namespace GRAL_2001
             if (!abortTriggered)
                 throw new InvalidDataException("DenseUgAbortLimit did not fail fast.");
 
+            RunSlicedCoroutineSelfTest();
             DenseExactTimeReceptors.RunSelfTest();
+        }
+
+        private sealed class SliceProbeState
+        {
+            internal double Position;
+            internal uint RandomState = 0x12345678u;
+            internal int RandomDrawCount;
+        }
+
+        private static IEnumerable<ParticleStepSignal> SyntheticParticleKernel(
+            int particleId,
+            SliceProbeState state,
+            int stepCount)
+        {
+            for (int step = 1; step <= stepCount; step++)
+            {
+                state.RandomState = unchecked(1664525u * state.RandomState + 1013904223u);
+                state.RandomDrawCount++;
+                state.Position += BitConverter.Int64BitsToDouble(
+                    BitConverter.DoubleToInt64Bits((state.RandomState + 1.0) * 1e-12));
+                yield return new ParticleStepSignal(particleId, step * 0.125, true, step == 1);
+            }
+        }
+
+        private static void RunSlicedCoroutineSelfTest()
+        {
+            const int particleId = 17;
+            const int stepCount = 8;
+            SliceProbeState continuousProbe = new SliceProbeState();
+            using (ParticleIntegrationState continuous = new ParticleIntegrationState(
+                particleId, SyntheticParticleKernel(particleId, continuousProbe, stepCount).GetEnumerator()))
+            {
+                while (continuous.MoveOneNumericalStep()) { }
+            }
+
+            SliceProbeState slicedProbe = new SliceProbeState();
+            using (ParticleIntegrationState sliced = new ParticleIntegrationState(
+                particleId, SyntheticParticleKernel(particleId, slicedProbe, stepCount).GetEnumerator()))
+            {
+                foreach (int sliceLength in new[] { 3, 1, 2, 2 })
+                {
+                    for (int step = 0; step < sliceLength; step++)
+                    {
+                        if (!sliced.MoveOneNumericalStep())
+                            throw new InvalidDataException("Sliced particle coroutine ended early.");
+                    }
+                }
+                if (sliced.MoveOneNumericalStep())
+                    throw new InvalidDataException("Sliced particle coroutine did not terminate.");
+            }
+
+            if (BitConverter.DoubleToInt64Bits(continuousProbe.Position) !=
+                    BitConverter.DoubleToInt64Bits(slicedProbe.Position) ||
+                continuousProbe.RandomState != slicedProbe.RandomState ||
+                continuousProbe.RandomDrawCount != slicedProbe.RandomDrawCount ||
+                slicedProbe.RandomDrawCount != stepCount)
+                throw new InvalidDataException(
+                    "Sliced and continuous particle advancement diverged or drew an extra random number.");
         }
 
         private static void AssertNear(double expected, double actual, double tolerance, string name)

@@ -92,9 +92,12 @@ particle-ID-ordered records. Values are converted to float only when the GRAL
 storage/output boundary requires it. ZIP timestamps and elapsed time are not
 part of numerical comparisons.
 
-`determinism_manifest.json` records configuration and, for every global layer,
-SHA-256 hashes of ordered core particle state and raw DenseColumn sums/counts,
-active/contributing particle counts, and the cumulative local-fallback count.
+`determinism_manifest.json` format version 2 records configuration and, for
+every global layer, SHA-256 hashes of ordered core particle state and raw
+DenseColumn sums/counts, an optional ExactTime receptor-frame hash, minimum
+internal step, physical gravity-speed maximum, Lee factor/Ri statistics, CFL
+limit count, active/contributing particle counts, and layer/cumulative
+local-fallback counts.  Particle and column hash semantics are unchanged.
 An exception writes an aborted manifest; successful finalization marks it
 complete.
 
@@ -106,6 +109,7 @@ partitions, actual `Max_Proc`, cross-core status, and fallback count.
 
 ```text
 GRAL.exe dense-column selftest
+GRAL.exe dense-gas selftest
 GRAL.exe snapshots selftest
 GRAL.exe snapshots validate --input 3D_Snapshots
 GRAL.exe snapshots convert --input 3D_Snapshots --output 3D_Snapshots_C3D
@@ -116,3 +120,6 @@ physically validated Trial 008 result. Do not create `VALIDATED.json` or start
 the 36-case calibration until serial compatibility, synchronized self-repeat,
 cross-core, diagnostics non-perturbation, snapshot on/off, mass, and integration
 step convergence gates have all passed on the declared case budget.
+
+The opt-in Lee inertia, uncapped adaptive CFL and ParticlePuff receptor operator
+are documented in `ANFOSSI_LEE_DENSE_GAS.md`.

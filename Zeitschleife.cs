@@ -2846,6 +2846,22 @@ namespace GRAL_2001
                         float uzAfter = UZint;
                         //Console.WriteLine($"[DBG] UZint delta={uzAfter - uzBefore:F6} before={uzBefore:F6} after={uzAfter:F6} velz={velz:F6} sum={velz + UZint:F6} dz={idt * (velz + UZint):F6}");
                     }
+                    if (synchronizedInstantaneous)
+                    {
+                        float ugPhysicalForLayer = Program.DenseGravityNumericsMode ==
+                            Program.DenseGravityNumericsModeKind.AdaptiveCfl
+                            ? adaptiveCflResult.GravitySpeed
+                            : state.phase == Program.DensePhase.GroundSpread
+                                ? MathF.Max(0f, state.dbgUgPhys)
+                                : 0f;
+                        DenseColumnRuntime.RecordNumericalStepDiagnostics(
+                            nteil,
+                            idt,
+                            ugPhysicalForLayer,
+                            state.dbgMeanWindFactor,
+                            state.dbgLeeRiStar,
+                            state.dbgCflLimited);
+                    }
                     Program.DenseStates[nteil] = state;
                 }
 

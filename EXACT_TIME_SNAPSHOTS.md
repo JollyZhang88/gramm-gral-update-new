@@ -120,6 +120,13 @@ arbitrary-duration and compensated-reduction tests:
 GRAL.exe dense-column selftest
 ```
 
+Run the Lee inertia, uncapped adaptive-CFL, sliced-state and ParticlePuff
+normalization/output tests:
+
+```text
+GRAL.exe dense-gas selftest
+```
+
 In synchronized mode, all existing particles are advanced to the same global
 boundary before the immutable column and frame are published. The asynchronous
 writer receives an already ordered immutable frame and cannot change particle

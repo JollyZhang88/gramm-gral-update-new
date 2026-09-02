@@ -19,12 +19,6 @@ namespace GRAL_2001
 {
     public partial class ProgramWriters
     {
-        private static int month_old = 0;
-        private static int day_old = 0;
-        private static int hour_old = 0;
-        private static int minute_old = 0;
-
-
         /// <summary>
         ///In case of complex terrain and/or the presence of buildings some data is written for usage in the GUI (visualization of vertical slices)
         /// </summary>
