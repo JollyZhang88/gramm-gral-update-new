@@ -796,7 +796,7 @@ namespace GRAL_2001
         }
 
         private const string DenseDiagHeader =
-            "time_step\tparticle_id\tsub_particle_id\tphase\tdenseAge\tgroundSpreadAge\tpassiveCandidateAge\tpassiveDecayAge\tpassiveDecayActive\theight\thitGround\trhoBulk\trhoExcess\tBbulkLocal\tHbulkLocal\tColumnCount\twp\tup\tvp\tUg\tUgPhys\tUgCapByStep\tMixFactorUsed\tMixK\tMixRelax\tSpreadDirX\tSpreadDirY\tSpreadAppliedDirX\tSpreadAppliedDirY\tSpreadAlongWindFactor\tSpreadCrossWindFactor\tSpreadWindBias\tDenseEllipticCapMode\tDenseAlongStepCapFactor\tDenseCrossStepCapFactor\tSpreadDirMode\tSpreadSourceDistance\tSpreadSourceRadius\tGroundWindSlipX\tGroundWindSlipY\tUgsApplied\tVgsApplied\tKpar\tKperp\tRandAlong\tRandCross\tDenseRandX\tDenseRandY\tgPrime\tHeff\tUMix\tRiBulk\tFrDense\tVerticalSuppression\tUstar\tSigmaW\tPassiveDynamicCandidate\tPassiveHardCandidate\tEntrainmentUe\tEntrainmentTau\tEntrainmentRelax\tUX_after\tUY_after\tUZ_after";
+            "time_step\tparticle_id\tsub_particle_id\tphase\tdenseAge\tgroundSpreadAge\tpassiveCandidateAge\tpassiveDecayAge\tpassiveDecayActive\theight\thitGround\trhoBulk\trhoExcess\tBbulkLocal\tHbulkLocal\tColumnCount\twp\tup\tvp\tUg\tUgPhys\tUgCapByStep\tMixFactorUsed\tMixK\tMixRelax\tSpreadDirX\tSpreadDirY\tSpreadAppliedDirX\tSpreadAppliedDirY\tSpreadAlongWindFactor\tSpreadCrossWindFactor\tSpreadWindBias\tDenseEllipticCapMode\tDenseAlongStepCapFactor\tDenseCrossStepCapFactor\tSpreadDirMode\tSpreadSourceDistance\tSpreadSourceRadius\tGroundWindSlipX\tGroundWindSlipY\tUgsApplied\tVgsApplied\tKpar\tKperp\tRandAlong\tRandCross\tDenseRandX\tDenseRandY\tgPrime\tHeff\tUMix\tRiBulk\tFrDense\tVerticalSuppression\tUstar\tSigmaW\tPassiveDynamicCandidate\tPassiveHardCandidate\tEntrainmentUe\tEntrainmentTau\tEntrainmentRelax\tLeeRiStar\tMeanWindFactor\tAmbientMeanUx\tAmbientMeanUy\tDenseMeanUx\tDenseMeanUy\tUX_after\tUY_after\tUZ_after";
 
         private struct DenseDiagRecord
         {
@@ -860,7 +860,7 @@ namespace GRAL_2001
                 state.dbgUstar,
                 state.dbgSigmaW);
             return FormattableString.Invariant(
-                $"{record.TimeStep}\t{record.ParticleId}\t{record.SubParticleId}\t{state.phase}\t{state.denseAge}\t{state.groundSpreadAge}\t{state.passiveCandidateAge}\t{state.passiveDecayAge}\t{state.passiveDecayActive}\t{record.Height}\t{state.hitGroundOnce}\t{state.rhoBulk}\t{diagnosticMetrics.RhoExcess}\t{state.BbulkLocal}\t{state.HbulkLocal}\t{state.ColumnCount}\t{state.wp}\t{state.up}\t{state.vp}\t{state.Ug}\t{state.dbgUgPhys}\t{state.dbgUgCapByStep}\t{state.dbgMixFactorUsed}\t{state.dbgMixK}\t{state.dbgMixRelax}\t{state.spreadDirX}\t{state.spreadDirY}\t{state.spreadAppliedDirX}\t{state.spreadAppliedDirY}\t{state.dbgSpreadAlongWindFactor}\t{state.dbgSpreadCrossWindFactor}\t{state.dbgSpreadWindBias}\t{state.dbgDenseEllipticCapMode}\t{state.dbgDenseAlongStepCapFactor}\t{state.dbgDenseCrossStepCapFactor}\t{state.dbgSpreadDirMode}\t{state.dbgSpreadSourceDistance}\t{state.dbgSpreadSourceRadius}\t{state.dbgGroundWindSlipX}\t{state.dbgGroundWindSlipY}\t{state.dbgUgsApplied}\t{state.dbgVgsApplied}\t{state.dbgKpar}\t{state.dbgKperp}\t{state.dbgRandAlong}\t{state.dbgRandCross}\t{state.dbgDenseRandX}\t{state.dbgDenseRandY}\t{diagnosticMetrics.GPrime}\t{diagnosticMetrics.Hbulk}\t{diagnosticMetrics.UMix}\t{diagnosticMetrics.RiBulk}\t{diagnosticMetrics.FrDense}\t{diagnosticMetrics.VerticalSuppression}\t{diagnosticMetrics.Ustar}\t{diagnosticMetrics.SigmaW}\t{state.dbgPassiveDynamicCandidate}\t{state.dbgPassiveHardCandidate}\t{state.dbgEntrainmentUe}\t{state.dbgEntrainmentTau}\t{state.dbgEntrainmentRelax}\t{record.UxAfter}\t{record.UyAfter}\t{record.UzAfter}");
+                $"{record.TimeStep}\t{record.ParticleId}\t{record.SubParticleId}\t{state.phase}\t{state.denseAge}\t{state.groundSpreadAge}\t{state.passiveCandidateAge}\t{state.passiveDecayAge}\t{state.passiveDecayActive}\t{record.Height}\t{state.hitGroundOnce}\t{state.rhoBulk}\t{diagnosticMetrics.RhoExcess}\t{state.BbulkLocal}\t{state.HbulkLocal}\t{state.ColumnCount}\t{state.wp}\t{state.up}\t{state.vp}\t{state.Ug}\t{state.dbgUgPhys}\t{state.dbgUgCapByStep}\t{state.dbgMixFactorUsed}\t{state.dbgMixK}\t{state.dbgMixRelax}\t{state.spreadDirX}\t{state.spreadDirY}\t{state.spreadAppliedDirX}\t{state.spreadAppliedDirY}\t{state.dbgSpreadAlongWindFactor}\t{state.dbgSpreadCrossWindFactor}\t{state.dbgSpreadWindBias}\t{state.dbgDenseEllipticCapMode}\t{state.dbgDenseAlongStepCapFactor}\t{state.dbgDenseCrossStepCapFactor}\t{state.dbgSpreadDirMode}\t{state.dbgSpreadSourceDistance}\t{state.dbgSpreadSourceRadius}\t{state.dbgGroundWindSlipX}\t{state.dbgGroundWindSlipY}\t{state.dbgUgsApplied}\t{state.dbgVgsApplied}\t{state.dbgKpar}\t{state.dbgKperp}\t{state.dbgRandAlong}\t{state.dbgRandCross}\t{state.dbgDenseRandX}\t{state.dbgDenseRandY}\t{diagnosticMetrics.GPrime}\t{diagnosticMetrics.Hbulk}\t{diagnosticMetrics.UMix}\t{diagnosticMetrics.RiBulk}\t{diagnosticMetrics.FrDense}\t{diagnosticMetrics.VerticalSuppression}\t{diagnosticMetrics.Ustar}\t{diagnosticMetrics.SigmaW}\t{state.dbgPassiveDynamicCandidate}\t{state.dbgPassiveHardCandidate}\t{state.dbgEntrainmentUe}\t{state.dbgEntrainmentTau}\t{state.dbgEntrainmentRelax}\t{state.dbgLeeRiStar}\t{state.dbgMeanWindFactor}\t{state.dbgAmbientMeanUx}\t{state.dbgAmbientMeanUy}\t{state.dbgDenseMeanUx}\t{state.dbgDenseMeanUy}\t{record.UxAfter}\t{record.UyAfter}\t{record.UzAfter}");
         }
 
         internal static void FlushDenseDiagnostics()
@@ -934,6 +934,13 @@ namespace GRAL_2001
         {
             if (Program.GasBuoyancyMode == 0) return;
             if (!(dt > 0f)) return;
+
+            state.dbgAmbientMeanUx = ux;
+            state.dbgAmbientMeanUy = uy;
+            state.dbgDenseMeanUx = ux;
+            state.dbgDenseMeanUy = uy;
+            state.dbgMeanWindFactor = 1f;
+            state.dbgLeeRiStar = 0f;
 
             // In synchronized mode Neutral is a terminal dense-gas phase: it must
             // neither read the published collective column nor retain a previous
@@ -1057,7 +1064,30 @@ namespace GRAL_2001
                 }
             }
 
-            if (heightAboveTerrain <= Program.DenseGroundEps)
+            if (denseAlive && Program.DenseMeanAdvectionMode == Program.DenseMeanAdvectionModeKind.Lee2007Inertia)
+            {
+                bool useCollective = state.phase == Program.DensePhase.GroundSpread || state.hitGroundOnce;
+                float leeRho = useCollective && state.RhoBulkLocal > 0f
+                    ? state.RhoBulkLocal
+                    : rhoBulk;
+                float leeDepth = useCollective && state.HbulkLocal > 0f
+                    ? state.HbulkLocal
+                    : MathF.Max(0f, state.cloudDepth);
+                DenseGasLee2007.MeanAdvectionResult meanAdvection = DenseGasLee2007.ComputeMeanAdvection(
+                    ux, uy, leeRho, rhoAir, leeDepth, ustar, state.phase, state.hitGroundOnce);
+                ux = meanAdvection.Ux;
+                uy = meanAdvection.Uy;
+                state.dbgDenseMeanUx = ux;
+                state.dbgDenseMeanUy = uy;
+                state.dbgMeanWindFactor = meanAdvection.Factor;
+                state.dbgLeeRiStar = double.IsPositiveInfinity(meanAdvection.RichardsonNumber)
+                    ? float.MaxValue
+                    : (float)Math.Min(float.MaxValue, meanAdvection.RichardsonNumber);
+            }
+
+            Program.DensePhase resolvedPhase = DenseGasLee2007.ResolveDensePhase(
+                state.phase, state.hitGroundOnce, heightAboveTerrain, Program.DenseGroundEps);
+            if (resolvedPhase == Program.DensePhase.GroundSpread)
             {
                 if (state.phase != Program.DensePhase.GroundSpread)
                 {
@@ -1068,9 +1098,7 @@ namespace GRAL_2001
                 }
             }
             else
-            {
-                state.phase = Program.DensePhase.Descent;
-            }
+                state.phase = resolvedPhase;
 
             if (state.phase == Program.DensePhase.Descent)
             {

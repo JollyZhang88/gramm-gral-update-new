@@ -1723,6 +1723,12 @@ namespace GRAL_2001
             public float dbgRelax3s;
             public float dbgUgPhys;
             public float dbgUgCapByStep;
+            public float dbgLeeRiStar;
+            public float dbgMeanWindFactor;
+            public float dbgAmbientMeanUx;
+            public float dbgAmbientMeanUy;
+            public float dbgDenseMeanUx;
+            public float dbgDenseMeanUy;
             public float dbgWind;
             public float dbgWpAbs;
             public float dbgColHbulk;

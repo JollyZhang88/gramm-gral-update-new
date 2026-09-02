@@ -13,6 +13,22 @@ namespace GRAL_2001
     {
         private const float Gravity = 9.81f;
 
+        internal readonly struct MeanAdvectionResult
+        {
+            internal MeanAdvectionResult(float ux, float uy, float factor, double richardsonNumber)
+            {
+                Ux = ux;
+                Uy = uy;
+                Factor = factor;
+                RichardsonNumber = richardsonNumber;
+            }
+
+            internal float Ux { get; }
+            internal float Uy { get; }
+            internal float Factor { get; }
+            internal double RichardsonNumber { get; }
+        }
+
         internal static bool TryHandleCommand(string[] args, out int exitCode)
         {
             exitCode = 0;
@@ -192,6 +208,46 @@ namespace GRAL_2001
             return (float)Math.Clamp(factor, inertiaCoefficient, 1.0);
         }
 
+        internal static MeanAdvectionResult ComputeMeanAdvection(
+            float ambientUx,
+            float ambientUy,
+            float rhoBulk,
+            float rhoAir,
+            float depth,
+            float frictionVelocity,
+            Program.DensePhase phase,
+            bool hitGroundOnce)
+        {
+            if (!float.IsFinite(ambientUx) || !float.IsFinite(ambientUy))
+                throw new ArgumentOutOfRangeException(nameof(ambientUx), "Ambient mean-wind components must be finite.");
+
+            if (Program.DenseMeanAdvectionMode != Program.DenseMeanAdvectionModeKind.Lee2007Inertia ||
+                phase == Program.DensePhase.Neutral)
+            {
+                return new MeanAdvectionResult(ambientUx, ambientUy, 1f, 0.0);
+            }
+
+            float reducedGravity = ComputeReducedGravity(rhoBulk, rhoAir);
+            double riStar = ComputeLeeRichardsonNumber(reducedGravity, depth, frictionVelocity);
+            float factor = ComputeMeanWindFactor(riStar, Program.DenseInertiaCoefficient);
+            return new MeanAdvectionResult(ambientUx * factor, ambientUy * factor, factor, riStar);
+        }
+
+        internal static Program.DensePhase ResolveDensePhase(
+            Program.DensePhase currentPhase,
+            bool hitGroundOnce,
+            float heightAboveTerrain,
+            float groundTolerance)
+        {
+            if (!float.IsFinite(heightAboveTerrain) || !float.IsFinite(groundTolerance) || groundTolerance < 0f)
+                throw new ArgumentOutOfRangeException(nameof(heightAboveTerrain));
+            if (currentPhase == Program.DensePhase.Neutral)
+                return Program.DensePhase.Neutral;
+            return hitGroundOnce || heightAboveTerrain <= groundTolerance
+                ? Program.DensePhase.GroundSpread
+                : Program.DensePhase.Descent;
+        }
+
         private static bool IsExtensionEnabled(
             Program.DenseMeanAdvectionModeKind meanMode,
             Program.DenseGravityNumericsModeKind gravityMode,
@@ -301,6 +357,40 @@ namespace GRAL_2001
                 throw new InvalidDataException("Ri* zero-friction limit was not positive infinity.");
             AssertNear(0.7, ComputeMeanWindFactor(riInfinite, 0.7f), 1e-7, "mean-wind infinite-Ri limit");
             AssertNear(1.0, ComputeMeanWindFactor(1234.0, 1f), 0.0, "CI=1 compatibility limit");
+
+            Program.DenseMeanAdvectionModeKind savedMode = Program.DenseMeanAdvectionMode;
+            float savedCoefficient = Program.DenseInertiaCoefficient;
+            try
+            {
+                Program.DenseMeanAdvectionMode = Program.DenseMeanAdvectionModeKind.Lee2007Inertia;
+                Program.DenseInertiaCoefficient = 0.7f;
+                MeanAdvectionResult denseWind = ComputeMeanAdvection(
+                    4f, -2f, 2f, 1f, 1f, 0f, Program.DensePhase.GroundSpread, true);
+                AssertNear(2.8, denseWind.Ux, 1e-6, "Lee dense mean Ux");
+                AssertNear(-1.4, denseWind.Uy, 1e-6, "Lee dense mean Uy");
+                AssertNear(0.7, denseWind.Factor, 1e-7, "Lee dense mean factor");
+
+                MeanAdvectionResult neutralWind = ComputeMeanAdvection(
+                    4f, -2f, 2f, 1f, 1f, 0f, Program.DensePhase.Neutral, true);
+                AssertNear(4.0, neutralWind.Ux, 0.0, "neutral mean Ux");
+                AssertNear(-2.0, neutralWind.Uy, 0.0, "neutral mean Uy");
+                AssertNear(1.0, neutralWind.Factor, 0.0, "neutral mean factor");
+            }
+            finally
+            {
+                Program.DenseMeanAdvectionMode = savedMode;
+                Program.DenseInertiaCoefficient = savedCoefficient;
+            }
+
+            if (ResolveDensePhase(Program.DensePhase.GroundSpread, true, 2f, 0.05f) !=
+                Program.DensePhase.GroundSpread)
+                throw new InvalidDataException("hitGroundOnce particle returned to Descent.");
+            if (ResolveDensePhase(Program.DensePhase.Descent, false, 2f, 0.05f) !=
+                Program.DensePhase.Descent)
+                throw new InvalidDataException("airborne particle did not remain in Descent.");
+            if (ResolveDensePhase(Program.DensePhase.Neutral, true, 0f, 0.05f) !=
+                Program.DensePhase.Neutral)
+                throw new InvalidDataException("Neutral phase was not terminal.");
         }
 
         private static void AssertNear(double expected, double actual, double tolerance, string name)
