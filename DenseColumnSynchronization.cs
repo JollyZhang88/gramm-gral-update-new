@@ -640,6 +640,7 @@ namespace GRAL_2001
             public double time_s { get; set; }
             public string particle_state_sha256 { get; set; } = string.Empty;
             public string dense_column_sha256 { get; set; } = string.Empty;
+            public string receptor_frame_sha256 { get; set; } = string.Empty;
             public int active_particles { get; set; }
             public int dense_column_particles { get; set; }
             public long local_fallback_count { get; set; }
@@ -837,6 +838,7 @@ namespace GRAL_2001
             {
                 if (!DriverInitialized)
                     return;
+                DenseExactTimeReceptors.Abort();
                 WriteDeterminismManifest(completed: false, aborted: true, error: error?.GetBaseException().Message);
             }
         }
@@ -851,6 +853,7 @@ namespace GRAL_2001
                 throw new InvalidOperationException("ExactTime particle release clocks are unavailable.");
 
             ParticleStates = new ParticleIntegrationState[Program.NTEILMAX + 1];
+            DenseExactTimeReceptors.Initialize(Program.NTEILMAX);
             PublishedSnapshot = DenseColumnSnapshot.Empty(Math.Max(2, Program.NII + 2), Math.Max(2, Program.NJJ + 2),
                 0.0, Program.DenseColumnSmooth3x3);
             Volatile.Write(ref PublishedSnapshot, PublishedSnapshot);
@@ -913,10 +916,17 @@ namespace GRAL_2001
             Volatile.Write(ref PublishedSnapshot, nextSnapshot);
 
             // 4. Record this time's immutable snapshot after release and column publication.
-            if (IsSnapshotTime(targetTime) && Program.Enable3DSnapshots)
-                RecordDeterministicSnapshot(targetTime);
+            string receptorFrameHash = string.Empty;
+            if (IsSnapshotTime(targetTime))
+            {
+                if (Program.Enable3DSnapshots)
+                    RecordDeterministicSnapshot(targetTime);
+                if (Program.DenseReceptorSamplingMode ==
+                    Program.DenseReceptorSamplingModeKind.ParticlePuffExactTime)
+                    receptorFrameHash = RecordParticlePuffFrame(targetTime);
+            }
 
-            DeterminismLayers.Add(BuildDeterminismLayer(targetTime, nextSnapshot));
+            DeterminismLayers.Add(BuildDeterminismLayer(targetTime, nextSnapshot, receptorFrameHash));
         }
 
         private static void AdvanceParticleTo(ParticleIntegrationState state, double targetTime)
@@ -1085,7 +1095,44 @@ namespace GRAL_2001
             ExactTimeSnapshotManager.RecordDeterministicFrame(sampleTime, records);
         }
 
-        private static DeterminismLayerRecord BuildDeterminismLayer(double timeSeconds, DenseColumnSnapshot snapshot)
+        private static string RecordParticlePuffFrame(double sampleTime)
+        {
+            List<DenseExactTimeReceptors.ParticlePuffSample> samples =
+                new List<DenseExactTimeReceptors.ParticlePuffSample>();
+            for (int particleId = 1; particleId <= Program.NTEILMAX; particleId++)
+            {
+                ParticleIntegrationState owner = ParticleStates[particleId];
+                if (owner == null || !owner.Active || owner.Completed ||
+                    Program.ParticleMode[particleId] >= Consts.DepoOnly ||
+                    !(Program.ParticleMass[particleId] > 0.0))
+                    continue;
+
+                double x = Program.Xcoord[particleId];
+                double y = Program.YCoord[particleId];
+                int cellX = (int)((x - Program.IKOOAGRAL) / Program.DXK) + 1;
+                int cellY = (int)((y - Program.JKOOAGRAL) / Program.DYK) + 1;
+                bool inDomain = cellX >= 1 && cellX <= Program.NII &&
+                    cellY >= 1 && cellY <= Program.NJJ;
+                if (!inDomain)
+                    continue;
+                float terrain = Program.Topo == Consts.TerrainAvailable
+                    ? Program.AHK[cellX][cellY]
+                    : 0f;
+                samples.Add(DenseExactTimeReceptors.CreateSample(
+                    particleId,
+                    Program.ParticleSG[particleId],
+                    Program.ParticleMass[particleId],
+                    x,
+                    y,
+                    Program.ZCoord[particleId] - terrain));
+            }
+            return DenseExactTimeReceptors.RecordFrame(sampleTime, samples);
+        }
+
+        private static DeterminismLayerRecord BuildDeterminismLayer(
+            double timeSeconds,
+            DenseColumnSnapshot snapshot,
+            string receptorFrameHash)
         {
             int active = 0;
             using IncrementalHash particleHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -1138,6 +1185,7 @@ namespace GRAL_2001
                 time_s = timeSeconds,
                 particle_state_sha256 = Convert.ToHexString(particleHash.GetHashAndReset()).ToLowerInvariant(),
                 dense_column_sha256 = Convert.ToHexString(columnHash.GetHashAndReset()).ToLowerInvariant(),
+                receptor_frame_sha256 = receptorFrameHash ?? string.Empty,
                 active_particles = active,
                 dense_column_particles = snapshot.ContributingParticleCount,
                 local_fallback_count = CurrentDenseColumnLocalFallbackCount()
@@ -1226,6 +1274,7 @@ namespace GRAL_2001
                     state.MoveOneNumericalStep();
                 state.Dispose();
             });
+            DenseExactTimeReceptors.Complete();
         }
 
         private static void WriteDeterminismManifest(bool completed, bool aborted, string error)

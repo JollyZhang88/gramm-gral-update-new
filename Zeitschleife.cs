@@ -2643,6 +2643,19 @@ namespace GRAL_2001
                         ClampExactEventTimeStep(ref idt, eventCurrentTime, eventNextSampleTime, eventWindowEnd);
                 }
 
+                if (synchronizedInstantaneous &&
+                    Program.DenseReceptorSamplingMode == Program.DenseReceptorSamplingModeKind.ParticlePuffExactTime)
+                {
+                    DenseExactTimeReceptors.AdvanceParticle(
+                        nteil,
+                        auszeit,
+                        idt,
+                        Program.Pow2(U0int),
+                        Program.Pow2(V0int),
+                        varw,
+                        eps);
+                }
+
                 float dummyterm = curt - Program.Pow2(skew) / varw - varw2;
                 if (dummyterm == 0)
                 {
@@ -4251,7 +4264,8 @@ namespace GRAL_2001
                 if (Deposition_type < Consts.DepoOnly) // compute concentrations for this particle
                 {
                     //receptor concentrations
-                    if ((Program.ReceptorsAvailable) && (reflexion_flag == Consts.ParticleNotReflected))
+                    if (Program.DenseReceptorSamplingMode == Program.DenseReceptorSamplingModeKind.LegacyCellResidence &&
+                        Program.ReceptorsAvailable && reflexion_flag == Consts.ParticleNotReflected)
                     {
                         for (int irec = 1; irec < ReceptorConcentration.Length; irec++)
                         {

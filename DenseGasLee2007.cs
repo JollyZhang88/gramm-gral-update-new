@@ -58,7 +58,7 @@ namespace GRAL_2001
             try
             {
                 RunSelfTest();
-                Console.WriteLine("Dense-gas self-test passed: Lee2007 scalar limits, configuration parsing, and opt-in validation.");
+                Console.WriteLine("Dense-gas self-test passed: Lee2007 inertia, adaptive CFL, ParticlePuff normalization/ground image, finite-value gates, and opt-in validation.");
             }
             catch (Exception ex)
             {
@@ -152,6 +152,10 @@ namespace GRAL_2001
                 if (columnMode != Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous)
                     throw new InvalidDataException(
                         "The Anfossi-Lee opt-in modes require DenseColumnCouplingMode=SynchronizedInstantaneous.");
+                if (receptorMode == Program.DenseReceptorSamplingModeKind.ParticlePuffExactTime &&
+                    File.Exists(DenseExactTimeReceptors.OutputFileName))
+                    throw new IOException(
+                        $"{DenseExactTimeReceptors.OutputFileName} already exists; use a new run directory so prior receptor output is not overwritten.");
                 ValidateRawInDat();
                 ValidateRawSnapshotConfiguration();
                 return true;
@@ -189,6 +193,10 @@ namespace GRAL_2001
                 throw new InvalidDataException("The Anfossi-Lee opt-in modes require ContinuousTraj=true.");
             if (!Program.UseFixedRndSeedVal)
                 throw new InvalidDataException("The Anfossi-Lee opt-in modes require reproducible=1.");
+            if (Program.DenseReceptorSamplingMode == Program.DenseReceptorSamplingModeKind.ParticlePuffExactTime &&
+                (!Program.ReceptorsAvailable || Program.ReceptorNumber < 1))
+                throw new InvalidDataException(
+                    "ParticlePuffExactTime requires ReceptorsAvailable=true and at least one receptor in Receptor.dat.");
             if (Program.DenseGravityNumericsMode == Program.DenseGravityNumericsModeKind.AdaptiveCfl &&
                 (!float.IsFinite(Program.DenseSpreadFactor) || Program.DenseSpreadFactor < 0f))
                 throw new InvalidDataException("AdaptiveCfl requires a finite non-negative DenseSpreadFactor.");
@@ -485,6 +493,8 @@ namespace GRAL_2001
             }
             if (!abortTriggered)
                 throw new InvalidDataException("DenseUgAbortLimit did not fail fast.");
+
+            DenseExactTimeReceptors.RunSelfTest();
         }
 
         private static void AssertNear(double expected, double actual, double tolerance, string name)
