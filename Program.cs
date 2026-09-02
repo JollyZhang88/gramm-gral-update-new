@@ -178,6 +178,12 @@ namespace GRAL_2001
 
         static void Main(string[] args)
         {
+            if (DenseGasLee2007.TryHandleCommand(args, out int denseGasCommandExitCode))
+            {
+                Environment.ExitCode = denseGasCommandExitCode;
+                return;
+            }
+
             if (DenseColumnRuntime.TryHandleCommand(args, out int denseColumnCommandExitCode))
             {
                 Environment.ExitCode = denseColumnCommandExitCode;
@@ -195,6 +201,12 @@ namespace GRAL_2001
             if (!DenseColumnRuntime.TryValidateBeforeAnyOutput(out string denseColumnPreflightError))
             {
                 Console.Error.WriteLine("[ERR] " + denseColumnPreflightError);
+                Environment.ExitCode = 2;
+                return;
+            }
+            if (!DenseGasLee2007.TryValidateBeforeAnyOutput(out string denseGasPreflightError))
+            {
+                Console.Error.WriteLine("[ERR] " + denseGasPreflightError);
                 Environment.ExitCode = 2;
                 return;
             }
@@ -326,6 +338,12 @@ namespace GRAL_2001
                     $"DenseColumnAveraging=ParticleCount",
                     $"DenseColumnLogicalPartitions={DenseColumnLogicalPartitionCount}",
                     $"DenseColumnCrossCoreDeterministic={DenseColumnCrossCoreDeterministic}",
+                    $"DenseMeanAdvectionMode={DenseMeanAdvectionMode}",
+                    $"DenseInertiaCoefficient={DenseInertiaCoefficient}",
+                    $"DenseGravityNumericsMode={DenseGravityNumericsMode}",
+                    $"DenseGravityCfl={DenseGravityCfl}",
+                    $"DenseUgAbortLimit={DenseUgAbortLimit}",
+                    $"DenseReceptorSamplingMode={DenseReceptorSamplingMode}",
                     $"GasBuoyancyMode={GasBuoyancyMode}",
                     $"Dense20260625CompatibilityMode={Dense20260625CompatibilityMode}",
                     $"UseDenseGasMicroSpray={UseDenseGasMicroSpray}",
@@ -407,6 +425,9 @@ namespace GRAL_2001
             Console.WriteLine($"UseExplicitExitVelocityDirection={UseExplicitExitVelocityDirection}"); //20260521 1852 expose explicit point-source velocity switch at startup
             Console.WriteLine($"Dense20260625CompatibilityMode={Dense20260625CompatibilityMode}, PersistParticleTurbulenceStateAcrossTaus={PersistParticleTurbulenceStateAcrossTaus}");
             Console.WriteLine($"DenseColumnCouplingMode={DenseColumnCouplingMode}");
+            Console.WriteLine($"DenseMeanAdvectionMode={DenseMeanAdvectionMode}, DenseInertiaCoefficient={DenseInertiaCoefficient}");
+            Console.WriteLine($"DenseGravityNumericsMode={DenseGravityNumericsMode}, DenseGravityCfl={DenseGravityCfl}, DenseUgAbortLimit={DenseUgAbortLimit}");
+            Console.WriteLine($"DenseReceptorSamplingMode={DenseReceptorSamplingMode}");
             Console.WriteLine($"UseDenseVolumeSourceFootprint={UseDenseVolumeSourceFootprint}, UseDenseVolumeSourceAdvectionScaling={UseDenseVolumeSourceAdvectionScaling}");
             Console.WriteLine($"UseVolumeNeutralSpread={UseVolumeNeutralSpread}, VolumeNeutralSpreadCoeff={VolumeNeutralSpreadCoeff}, VolumeNeutralSpreadMaxStepFrac={VolumeNeutralSpreadMaxStepFrac}");
 
@@ -697,6 +718,7 @@ namespace GRAL_2001
             try
             {
                 DenseColumnRuntime.ValidateEffectiveConfiguration();
+                DenseGasLee2007.ValidateEffectiveConfiguration();
                 DenseColumnRuntime.LogEffectiveConfiguration("startup");
             }
             catch (Exception ex)
@@ -1729,6 +1751,39 @@ namespace GRAL_2001
                         Program.DenseColumnConfigurationError = ex.Message;
                     }
                 }
+                else if (key.Equals("DenseMeanAdvectionMode", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        Program.DenseMeanAdvectionMode = DenseGasLee2007.ParseMeanAdvectionMode(val);
+                    }
+                    catch (Exception ex)
+                    {
+                        Program.DenseGasPhysicsConfigurationError = ex.Message;
+                    }
+                }
+                else if (key.Equals("DenseGravityNumericsMode", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        Program.DenseGravityNumericsMode = DenseGasLee2007.ParseGravityNumericsMode(val);
+                    }
+                    catch (Exception ex)
+                    {
+                        Program.DenseGasPhysicsConfigurationError = ex.Message;
+                    }
+                }
+                else if (key.Equals("DenseReceptorSamplingMode", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        Program.DenseReceptorSamplingMode = DenseGasLee2007.ParseReceptorSamplingMode(val);
+                    }
+                    catch (Exception ex)
+                    {
+                        Program.DenseGasPhysicsConfigurationError = ex.Message;
+                    }
+                }
 
                 // bools
                 else if (key.Equals("UseDenseGasMicroSpray", StringComparison.OrdinalIgnoreCase))
@@ -1879,6 +1934,12 @@ namespace GRAL_2001
                     TryParseDenseFloat(val, out Program.DenseSpreadFactor);
                 else if (key.Equals("DenseUgMax", StringComparison.OrdinalIgnoreCase))
                     TryParseDenseFloat(val, out Program.DenseUgMax);
+                else if (key.Equals("DenseInertiaCoefficient", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseInertiaCoefficient);
+                else if (key.Equals("DenseGravityCfl", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseGravityCfl);
+                else if (key.Equals("DenseUgAbortLimit", StringComparison.OrdinalIgnoreCase))
+                    TryParseDenseFloat(val, out Program.DenseUgAbortLimit);
                 else if (key.Equals("DenseReflA", StringComparison.OrdinalIgnoreCase))
                     TryParseDenseFloat(val, out Program.DenseReflA);
                 else if (key.Equals("DenseReflB", StringComparison.OrdinalIgnoreCase))

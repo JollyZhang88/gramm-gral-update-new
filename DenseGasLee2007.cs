@@ -1,0 +1,312 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+
+namespace GRAL_2001
+{
+    /// <summary>
+    /// Pure Lee et al. (2007) dense-gas kernels plus configuration validation.
+    /// The opt-in modes in this class must not change the legacy default path.
+    /// </summary>
+    internal static class DenseGasLee2007
+    {
+        private const float Gravity = 9.81f;
+
+        internal static bool TryHandleCommand(string[] args, out int exitCode)
+        {
+            exitCode = 0;
+            if (args == null || args.Length != 2 ||
+                !string.Equals(args[0], "dense-gas", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(args[1], "selftest", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            try
+            {
+                RunSelfTest();
+                Console.WriteLine("Dense-gas self-test passed: Lee2007 scalar limits, configuration parsing, and opt-in validation.");
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("Dense-gas self-test failed: " + ex.Message);
+                exitCode = 1;
+            }
+            return true;
+        }
+
+        internal static Program.DenseMeanAdvectionModeKind ParseMeanAdvectionMode(string value)
+        {
+            string normalized = StripInlineComment(value);
+            if (normalized.Equals("AmbientFull", StringComparison.OrdinalIgnoreCase))
+                return Program.DenseMeanAdvectionModeKind.AmbientFull;
+            if (normalized.Equals("Lee2007Inertia", StringComparison.OrdinalIgnoreCase))
+                return Program.DenseMeanAdvectionModeKind.Lee2007Inertia;
+            throw new InvalidDataException(
+                $"DenseMeanAdvectionMode must be AmbientFull or Lee2007Inertia, got '{normalized}'.");
+        }
+
+        internal static Program.DenseGravityNumericsModeKind ParseGravityNumericsMode(string value)
+        {
+            string normalized = StripInlineComment(value);
+            if (normalized.Equals("LegacyVelocityCap", StringComparison.OrdinalIgnoreCase))
+                return Program.DenseGravityNumericsModeKind.LegacyVelocityCap;
+            if (normalized.Equals("AdaptiveCfl", StringComparison.OrdinalIgnoreCase))
+                return Program.DenseGravityNumericsModeKind.AdaptiveCfl;
+            throw new InvalidDataException(
+                $"DenseGravityNumericsMode must be LegacyVelocityCap or AdaptiveCfl, got '{normalized}'.");
+        }
+
+        internal static Program.DenseReceptorSamplingModeKind ParseReceptorSamplingMode(string value)
+        {
+            string normalized = StripInlineComment(value);
+            if (normalized.Equals("LegacyCellResidence", StringComparison.OrdinalIgnoreCase))
+                return Program.DenseReceptorSamplingModeKind.LegacyCellResidence;
+            if (normalized.Equals("ParticlePuffExactTime", StringComparison.OrdinalIgnoreCase))
+                return Program.DenseReceptorSamplingModeKind.ParticlePuffExactTime;
+            throw new InvalidDataException(
+                $"DenseReceptorSamplingMode must be LegacyCellResidence or ParticlePuffExactTime, got '{normalized}'.");
+        }
+
+        internal static bool TryValidateBeforeAnyOutput(out string error)
+        {
+            error = string.Empty;
+            try
+            {
+                Program.DenseMeanAdvectionModeKind meanMode = Program.DenseMeanAdvectionModeKind.AmbientFull;
+                Program.DenseGravityNumericsModeKind gravityMode = Program.DenseGravityNumericsModeKind.LegacyVelocityCap;
+                Program.DenseReceptorSamplingModeKind receptorMode = Program.DenseReceptorSamplingModeKind.LegacyCellResidence;
+                Program.DenseColumnCouplingModeKind columnMode = Program.DenseColumnCouplingModeKind.LegacyOnline;
+                float inertiaCoefficient = 0.70f;
+                float gravityCfl = 0.50f;
+                float ugAbortLimit = 50.0f;
+                int gasMode = 0;
+
+                if (File.Exists("densegas.cfg"))
+                {
+                    foreach ((string key, string value) in ReadKeyValueFile("densegas.cfg"))
+                    {
+                        if (key.Equals("DenseMeanAdvectionMode", StringComparison.OrdinalIgnoreCase))
+                            meanMode = ParseMeanAdvectionMode(value);
+                        else if (key.Equals("DenseGravityNumericsMode", StringComparison.OrdinalIgnoreCase))
+                            gravityMode = ParseGravityNumericsMode(value);
+                        else if (key.Equals("DenseReceptorSamplingMode", StringComparison.OrdinalIgnoreCase))
+                            receptorMode = ParseReceptorSamplingMode(value);
+                        else if (key.Equals("DenseColumnCouplingMode", StringComparison.OrdinalIgnoreCase))
+                            columnMode = DenseColumnRuntime.ParseCouplingMode(value);
+                        else if (key.Equals("DenseInertiaCoefficient", StringComparison.OrdinalIgnoreCase))
+                            inertiaCoefficient = ParseRequiredFloat(key, value);
+                        else if (key.Equals("DenseGravityCfl", StringComparison.OrdinalIgnoreCase))
+                            gravityCfl = ParseRequiredFloat(key, value);
+                        else if (key.Equals("DenseUgAbortLimit", StringComparison.OrdinalIgnoreCase))
+                            ugAbortLimit = ParseRequiredFloat(key, value);
+                        else if (key.Equals("GasBuoyancyMode", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!int.TryParse(StripInlineComment(value), NumberStyles.Integer,
+                                CultureInfo.InvariantCulture, out gasMode))
+                                throw new InvalidDataException($"GasBuoyancyMode is invalid: '{value}'.");
+                        }
+                    }
+                }
+
+                ValidateScalars(inertiaCoefficient, gravityCfl, ugAbortLimit);
+                bool extensionEnabled = IsExtensionEnabled(meanMode, gravityMode, receptorMode);
+                if (!extensionEnabled)
+                    return true;
+
+                if (gasMode != 1)
+                    throw new InvalidDataException("The Anfossi-Lee opt-in modes require GasBuoyancyMode=1.");
+                if (columnMode != Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous)
+                    throw new InvalidDataException(
+                        "The Anfossi-Lee opt-in modes require DenseColumnCouplingMode=SynchronizedInstantaneous.");
+                ValidateRawInDat();
+                ValidateRawSnapshotConfiguration();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "Dense-gas startup preflight failed: " + ex.Message;
+                return false;
+            }
+        }
+
+        internal static void ValidateEffectiveConfiguration()
+        {
+            if (!string.IsNullOrWhiteSpace(Program.DenseGasPhysicsConfigurationError))
+                throw new InvalidDataException(Program.DenseGasPhysicsConfigurationError);
+
+            ValidateScalars(Program.DenseInertiaCoefficient, Program.DenseGravityCfl, Program.DenseUgAbortLimit);
+            bool extensionEnabled = IsExtensionEnabled(
+                Program.DenseMeanAdvectionMode,
+                Program.DenseGravityNumericsMode,
+                Program.DenseReceptorSamplingMode);
+            if (!extensionEnabled)
+                return;
+
+            if (Program.GasBuoyancyMode != 1)
+                throw new InvalidDataException("The Anfossi-Lee opt-in modes require GasBuoyancyMode=1.");
+            if (Program.DenseColumnCouplingMode != Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous)
+                throw new InvalidDataException(
+                    "The Anfossi-Lee opt-in modes require DenseColumnCouplingMode=SynchronizedInstantaneous.");
+            if (Program.ISTATIONAER != Consts.TransientMode)
+                throw new InvalidDataException("The Anfossi-Lee opt-in modes require transient GRAL mode.");
+            if (Program.SnapshotSamplingMode != Program.SnapshotSamplingModeKind.ExactTime)
+                throw new InvalidDataException("The Anfossi-Lee opt-in modes require SnapshotSamplingMode=ExactTime.");
+            if (!Program.ContinuousTraj)
+                throw new InvalidDataException("The Anfossi-Lee opt-in modes require ContinuousTraj=true.");
+            if (!Program.UseFixedRndSeedVal)
+                throw new InvalidDataException("The Anfossi-Lee opt-in modes require reproducible=1.");
+            if (Program.DenseGravityNumericsMode == Program.DenseGravityNumericsModeKind.AdaptiveCfl &&
+                (!float.IsFinite(Program.DenseSpreadFactor) || Program.DenseSpreadFactor < 0f))
+                throw new InvalidDataException("AdaptiveCfl requires a finite non-negative DenseSpreadFactor.");
+        }
+
+        internal static float ComputeReducedGravity(float rhoBulk, float rhoAir)
+        {
+            if (!float.IsFinite(rhoBulk) || !float.IsFinite(rhoAir) || rhoAir <= 0f)
+                throw new ArgumentOutOfRangeException(nameof(rhoBulk), "Densities must be finite and rhoAir must be positive.");
+            return Gravity * MathF.Max(0f, (rhoBulk - rhoAir) / rhoAir);
+        }
+
+        internal static double ComputeLeeRichardsonNumber(float reducedGravity, float depth, float frictionVelocity)
+        {
+            if (!float.IsFinite(reducedGravity) || !float.IsFinite(depth) || !float.IsFinite(frictionVelocity))
+                throw new ArgumentOutOfRangeException(nameof(reducedGravity), "Lee Richardson inputs must be finite.");
+            double numerator = Math.Max(0.0, reducedGravity) * Math.Max(0.0, depth);
+            if (numerator == 0.0)
+                return 0.0;
+            double denominator = (double)frictionVelocity * frictionVelocity;
+            return denominator > 0.0 ? numerator / denominator : double.PositiveInfinity;
+        }
+
+        internal static float ComputeMeanWindFactor(double richardsonNumber, float inertiaCoefficient)
+        {
+            if (!float.IsFinite(inertiaCoefficient) || inertiaCoefficient < 0f || inertiaCoefficient > 1f)
+                throw new ArgumentOutOfRangeException(nameof(inertiaCoefficient));
+            if (double.IsNaN(richardsonNumber) || richardsonNumber < 0.0)
+                throw new ArgumentOutOfRangeException(nameof(richardsonNumber));
+            if (double.IsPositiveInfinity(richardsonNumber))
+                return inertiaCoefficient;
+            double factor = inertiaCoefficient + (1.0 - inertiaCoefficient) / (1.0 + richardsonNumber);
+            return (float)Math.Clamp(factor, inertiaCoefficient, 1.0);
+        }
+
+        private static bool IsExtensionEnabled(
+            Program.DenseMeanAdvectionModeKind meanMode,
+            Program.DenseGravityNumericsModeKind gravityMode,
+            Program.DenseReceptorSamplingModeKind receptorMode)
+        {
+            return meanMode != Program.DenseMeanAdvectionModeKind.AmbientFull ||
+                gravityMode != Program.DenseGravityNumericsModeKind.LegacyVelocityCap ||
+                receptorMode != Program.DenseReceptorSamplingModeKind.LegacyCellResidence;
+        }
+
+        private static void ValidateScalars(float inertiaCoefficient, float gravityCfl, float ugAbortLimit)
+        {
+            if (!float.IsFinite(inertiaCoefficient) || inertiaCoefficient < 0f || inertiaCoefficient > 1f)
+                throw new InvalidDataException("DenseInertiaCoefficient must be finite and in [0,1].");
+            if (!float.IsFinite(gravityCfl) || gravityCfl <= 0f || gravityCfl > 0.5f)
+                throw new InvalidDataException("DenseGravityCfl must be finite and in (0,0.5].");
+            if (!float.IsFinite(ugAbortLimit) || ugAbortLimit <= 0f)
+                throw new InvalidDataException("DenseUgAbortLimit must be finite and > 0.");
+        }
+
+        private static void ValidateRawInDat()
+        {
+            if (!File.Exists("in.dat"))
+                throw new FileNotFoundException("The Anfossi-Lee opt-in modes require in.dat.");
+            string[] lines = File.ReadAllLines("in.dat");
+            if (lines.Length < 3 || !int.TryParse(FirstToken(lines[2]), NumberStyles.Integer,
+                CultureInfo.InvariantCulture, out int mode) || mode != Consts.TransientMode)
+                throw new InvalidDataException("The Anfossi-Lee opt-in modes require transient mode in in.dat line 3.");
+            if (lines.Length < 22 || !int.TryParse(FirstToken(lines[21]), NumberStyles.Integer,
+                CultureInfo.InvariantCulture, out int fixedSeed) || fixedSeed != 1)
+                throw new InvalidDataException("The Anfossi-Lee opt-in modes require reproducible=1 in in.dat line 22.");
+        }
+
+        private static void ValidateRawSnapshotConfiguration()
+        {
+            const string path = "GRAL_3D_Snapshots.txt";
+            if (!File.Exists(path))
+                throw new FileNotFoundException("The Anfossi-Lee opt-in modes require GRAL_3D_Snapshots.txt.");
+            string samplingMode = string.Empty;
+            foreach ((string key, string value) in ReadKeyValueFile(path, allowColon: true))
+            {
+                if (key.Equals("SnapshotSamplingMode", StringComparison.OrdinalIgnoreCase))
+                    samplingMode = StripInlineComment(value);
+            }
+            if (!samplingMode.Equals("ExactTime", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The Anfossi-Lee opt-in modes require SnapshotSamplingMode=ExactTime.");
+        }
+
+        private static float ParseRequiredFloat(string key, string value)
+        {
+            if (!float.TryParse(StripInlineComment(value), NumberStyles.Float,
+                CultureInfo.InvariantCulture, out float parsed))
+                throw new InvalidDataException($"{key} is invalid: '{value}'.");
+            return parsed;
+        }
+
+        private static IEnumerable<(string Key, string Value)> ReadKeyValueFile(string path, bool allowColon = false)
+        {
+            foreach (string raw in File.ReadLines(path))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith("#") || line.StartsWith("!") || line.StartsWith("//"))
+                    continue;
+                int separator = line.IndexOf('=');
+                if (separator < 0 && allowColon)
+                    separator = line.IndexOf(':');
+                if (separator <= 0)
+                    continue;
+                yield return (line.Substring(0, separator).Trim(), line.Substring(separator + 1).Trim());
+            }
+        }
+
+        private static string StripInlineComment(string value)
+        {
+            int hash = value.IndexOf('#');
+            int bang = value.IndexOf('!');
+            int slash = value.IndexOf("//", StringComparison.Ordinal);
+            int cut = value.Length;
+            if (hash >= 0) cut = Math.Min(cut, hash);
+            if (bang >= 0) cut = Math.Min(cut, bang);
+            if (slash >= 0) cut = Math.Min(cut, slash);
+            return value.Substring(0, cut).Trim();
+        }
+
+        private static string FirstToken(string value)
+        {
+            string[] tokens = StripInlineComment(value).Split(
+                new[] { ' ', ',', '\r', '\n', ';' }, StringSplitOptions.RemoveEmptyEntries);
+            return tokens.Length == 0 ? string.Empty : tokens[0];
+        }
+
+        private static void RunSelfTest()
+        {
+            if (ParseMeanAdvectionMode("Lee2007Inertia") != Program.DenseMeanAdvectionModeKind.Lee2007Inertia ||
+                ParseGravityNumericsMode("AdaptiveCfl") != Program.DenseGravityNumericsModeKind.AdaptiveCfl ||
+                ParseReceptorSamplingMode("ParticlePuffExactTime") != Program.DenseReceptorSamplingModeKind.ParticlePuffExactTime)
+                throw new InvalidDataException("Dense-gas mode parsing failed.");
+
+            float gZero = ComputeReducedGravity(1f, 1f);
+            AssertNear(0.0, gZero, 0.0, "reduced gravity at neutral density");
+            double riZero = ComputeLeeRichardsonNumber(gZero, 2f, 0.2f);
+            AssertNear(0.0, riZero, 0.0, "Ri* zero limit");
+            AssertNear(1.0, ComputeMeanWindFactor(riZero, 0.7f), 1e-7, "mean-wind zero-Ri limit");
+
+            double riInfinite = ComputeLeeRichardsonNumber(1f, 2f, 0f);
+            if (!double.IsPositiveInfinity(riInfinite))
+                throw new InvalidDataException("Ri* zero-friction limit was not positive infinity.");
+            AssertNear(0.7, ComputeMeanWindFactor(riInfinite, 0.7f), 1e-7, "mean-wind infinite-Ri limit");
+            AssertNear(1.0, ComputeMeanWindFactor(1234.0, 1f), 0.0, "CI=1 compatibility limit");
+        }
+
+        private static void AssertNear(double expected, double actual, double tolerance, string name)
+        {
+            if (!double.IsFinite(actual) || Math.Abs(expected - actual) > tolerance)
+                throw new InvalidDataException($"{name}: expected {expected:G17}, got {actual:G17}.");
+        }
+    }
+}

@@ -1518,6 +1518,24 @@ namespace GRAL_2001
             SynchronizedInstantaneous = 1
         }
 
+        public enum DenseMeanAdvectionModeKind : byte
+        {
+            AmbientFull = 0,
+            Lee2007Inertia = 1
+        }
+
+        public enum DenseGravityNumericsModeKind : byte
+        {
+            LegacyVelocityCap = 0,
+            AdaptiveCfl = 1
+        }
+
+        public enum DenseReceptorSamplingModeKind : byte
+        {
+            LegacyCellResidence = 0,
+            ParticlePuffExactTime = 1
+        }
+
         /// <summary>
         /// Dense-column feedback strategy.  LegacyOnline preserves the historical online
         /// mass-time accumulation.  SynchronizedInstantaneous publishes an immutable
@@ -1531,6 +1549,13 @@ namespace GRAL_2001
         public static double DenseColumnSynchronizedTargetTimeSeconds = double.PositiveInfinity;
         public static long DenseColumnLocalFallbackCount = 0;
         public static bool DenseColumnCrossCoreDeterministic = false;
+        public static string DenseGasPhysicsConfigurationError = string.Empty;
+        public static DenseMeanAdvectionModeKind DenseMeanAdvectionMode = DenseMeanAdvectionModeKind.AmbientFull;
+        public static DenseGravityNumericsModeKind DenseGravityNumericsMode = DenseGravityNumericsModeKind.LegacyVelocityCap;
+        public static DenseReceptorSamplingModeKind DenseReceptorSamplingMode = DenseReceptorSamplingModeKind.LegacyCellResidence;
+        public static float DenseInertiaCoefficient = 0.70f;
+        public static float DenseGravityCfl = 0.50f;
+        public static float DenseUgAbortLimit = 50.0f;
 
         public static int GasBuoyancyMode = 0;     // 0=neutral(default), 1=dense, 2=light (non-thermal)
         public static bool UseDenseGasMicroSpray = true;
@@ -1603,7 +1628,10 @@ namespace GRAL_2001
             !UseDenseEntrainmentRelaxation &&
             !PersistParticleTurbulenceStateAcrossTaus &&
             !UseDenseVolumeSourceFootprint &&
-            !UseDenseVolumeSourceAdvectionScaling;
+            !UseDenseVolumeSourceAdvectionScaling &&
+            DenseMeanAdvectionMode == DenseMeanAdvectionModeKind.AmbientFull &&
+            DenseGravityNumericsMode == DenseGravityNumericsModeKind.LegacyVelocityCap &&
+            DenseReceptorSamplingMode == DenseReceptorSamplingModeKind.LegacyCellResidence;
         //public static bool ContinuousTraj = true; // 20260113
         public static bool ContinuousTraj = true; //20260408
 
