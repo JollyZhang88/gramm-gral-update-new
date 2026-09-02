@@ -796,7 +796,7 @@ namespace GRAL_2001
         }
 
         private const string DenseDiagHeader =
-            "time_step\tparticle_id\tsub_particle_id\tphase\tdenseAge\tgroundSpreadAge\tpassiveCandidateAge\tpassiveDecayAge\tpassiveDecayActive\theight\thitGround\trhoBulk\trhoExcess\tBbulkLocal\tHbulkLocal\tColumnCount\twp\tup\tvp\tUg\tUgPhys\tUgCapByStep\tMixFactorUsed\tMixK\tMixRelax\tSpreadDirX\tSpreadDirY\tSpreadAppliedDirX\tSpreadAppliedDirY\tSpreadAlongWindFactor\tSpreadCrossWindFactor\tSpreadWindBias\tDenseEllipticCapMode\tDenseAlongStepCapFactor\tDenseCrossStepCapFactor\tSpreadDirMode\tSpreadSourceDistance\tSpreadSourceRadius\tGroundWindSlipX\tGroundWindSlipY\tUgsApplied\tVgsApplied\tKpar\tKperp\tRandAlong\tRandCross\tDenseRandX\tDenseRandY\tgPrime\tHeff\tUMix\tRiBulk\tFrDense\tVerticalSuppression\tUstar\tSigmaW\tPassiveDynamicCandidate\tPassiveHardCandidate\tEntrainmentUe\tEntrainmentTau\tEntrainmentRelax\tLeeRiStar\tMeanWindFactor\tAmbientMeanUx\tAmbientMeanUy\tDenseMeanUx\tDenseMeanUy\tUX_after\tUY_after\tUZ_after";
+            "time_step\tparticle_id\tsub_particle_id\tphase\tdenseAge\tgroundSpreadAge\tpassiveCandidateAge\tpassiveDecayAge\tpassiveDecayActive\theight\thitGround\trhoBulk\trhoExcess\tBbulkLocal\tHbulkLocal\tColumnCount\twp\tup\tvp\tUg\tUgPhys\tUgCapByStep\tMixFactorUsed\tMixK\tMixRelax\tSpreadDirX\tSpreadDirY\tSpreadAppliedDirX\tSpreadAppliedDirY\tSpreadAlongWindFactor\tSpreadCrossWindFactor\tSpreadWindBias\tDenseEllipticCapMode\tDenseAlongStepCapFactor\tDenseCrossStepCapFactor\tSpreadDirMode\tSpreadSourceDistance\tSpreadSourceRadius\tGroundWindSlipX\tGroundWindSlipY\tUgsApplied\tVgsApplied\tKpar\tKperp\tRandAlong\tRandCross\tDenseRandX\tDenseRandY\tgPrime\tHeff\tUMix\tRiBulk\tFrDense\tVerticalSuppression\tUstar\tSigmaW\tPassiveDynamicCandidate\tPassiveHardCandidate\tEntrainmentUe\tEntrainmentTau\tEntrainmentRelax\tLeeRiStar\tMeanWindFactor\tAmbientMeanUx\tAmbientMeanUy\tDenseMeanUx\tDenseMeanUy\tGravityCflDt\tCflLimited\tUX_after\tUY_after\tUZ_after";
 
         private struct DenseDiagRecord
         {
@@ -860,7 +860,7 @@ namespace GRAL_2001
                 state.dbgUstar,
                 state.dbgSigmaW);
             return FormattableString.Invariant(
-                $"{record.TimeStep}\t{record.ParticleId}\t{record.SubParticleId}\t{state.phase}\t{state.denseAge}\t{state.groundSpreadAge}\t{state.passiveCandidateAge}\t{state.passiveDecayAge}\t{state.passiveDecayActive}\t{record.Height}\t{state.hitGroundOnce}\t{state.rhoBulk}\t{diagnosticMetrics.RhoExcess}\t{state.BbulkLocal}\t{state.HbulkLocal}\t{state.ColumnCount}\t{state.wp}\t{state.up}\t{state.vp}\t{state.Ug}\t{state.dbgUgPhys}\t{state.dbgUgCapByStep}\t{state.dbgMixFactorUsed}\t{state.dbgMixK}\t{state.dbgMixRelax}\t{state.spreadDirX}\t{state.spreadDirY}\t{state.spreadAppliedDirX}\t{state.spreadAppliedDirY}\t{state.dbgSpreadAlongWindFactor}\t{state.dbgSpreadCrossWindFactor}\t{state.dbgSpreadWindBias}\t{state.dbgDenseEllipticCapMode}\t{state.dbgDenseAlongStepCapFactor}\t{state.dbgDenseCrossStepCapFactor}\t{state.dbgSpreadDirMode}\t{state.dbgSpreadSourceDistance}\t{state.dbgSpreadSourceRadius}\t{state.dbgGroundWindSlipX}\t{state.dbgGroundWindSlipY}\t{state.dbgUgsApplied}\t{state.dbgVgsApplied}\t{state.dbgKpar}\t{state.dbgKperp}\t{state.dbgRandAlong}\t{state.dbgRandCross}\t{state.dbgDenseRandX}\t{state.dbgDenseRandY}\t{diagnosticMetrics.GPrime}\t{diagnosticMetrics.Hbulk}\t{diagnosticMetrics.UMix}\t{diagnosticMetrics.RiBulk}\t{diagnosticMetrics.FrDense}\t{diagnosticMetrics.VerticalSuppression}\t{diagnosticMetrics.Ustar}\t{diagnosticMetrics.SigmaW}\t{state.dbgPassiveDynamicCandidate}\t{state.dbgPassiveHardCandidate}\t{state.dbgEntrainmentUe}\t{state.dbgEntrainmentTau}\t{state.dbgEntrainmentRelax}\t{state.dbgLeeRiStar}\t{state.dbgMeanWindFactor}\t{state.dbgAmbientMeanUx}\t{state.dbgAmbientMeanUy}\t{state.dbgDenseMeanUx}\t{state.dbgDenseMeanUy}\t{record.UxAfter}\t{record.UyAfter}\t{record.UzAfter}");
+                $"{record.TimeStep}\t{record.ParticleId}\t{record.SubParticleId}\t{state.phase}\t{state.denseAge}\t{state.groundSpreadAge}\t{state.passiveCandidateAge}\t{state.passiveDecayAge}\t{state.passiveDecayActive}\t{record.Height}\t{state.hitGroundOnce}\t{state.rhoBulk}\t{diagnosticMetrics.RhoExcess}\t{state.BbulkLocal}\t{state.HbulkLocal}\t{state.ColumnCount}\t{state.wp}\t{state.up}\t{state.vp}\t{state.Ug}\t{state.dbgUgPhys}\t{state.dbgUgCapByStep}\t{state.dbgMixFactorUsed}\t{state.dbgMixK}\t{state.dbgMixRelax}\t{state.spreadDirX}\t{state.spreadDirY}\t{state.spreadAppliedDirX}\t{state.spreadAppliedDirY}\t{state.dbgSpreadAlongWindFactor}\t{state.dbgSpreadCrossWindFactor}\t{state.dbgSpreadWindBias}\t{state.dbgDenseEllipticCapMode}\t{state.dbgDenseAlongStepCapFactor}\t{state.dbgDenseCrossStepCapFactor}\t{state.dbgSpreadDirMode}\t{state.dbgSpreadSourceDistance}\t{state.dbgSpreadSourceRadius}\t{state.dbgGroundWindSlipX}\t{state.dbgGroundWindSlipY}\t{state.dbgUgsApplied}\t{state.dbgVgsApplied}\t{state.dbgKpar}\t{state.dbgKperp}\t{state.dbgRandAlong}\t{state.dbgRandCross}\t{state.dbgDenseRandX}\t{state.dbgDenseRandY}\t{diagnosticMetrics.GPrime}\t{diagnosticMetrics.Hbulk}\t{diagnosticMetrics.UMix}\t{diagnosticMetrics.RiBulk}\t{diagnosticMetrics.FrDense}\t{diagnosticMetrics.VerticalSuppression}\t{diagnosticMetrics.Ustar}\t{diagnosticMetrics.SigmaW}\t{state.dbgPassiveDynamicCandidate}\t{state.dbgPassiveHardCandidate}\t{state.dbgEntrainmentUe}\t{state.dbgEntrainmentTau}\t{state.dbgEntrainmentRelax}\t{state.dbgLeeRiStar}\t{state.dbgMeanWindFactor}\t{state.dbgAmbientMeanUx}\t{state.dbgAmbientMeanUy}\t{state.dbgDenseMeanUx}\t{state.dbgDenseMeanUy}\t{state.dbgGravityCflDt}\t{state.dbgCflLimited}\t{record.UxAfter}\t{record.UyAfter}\t{record.UzAfter}");
         }
 
         internal static void FlushDenseDiagnostics()
@@ -1198,11 +1198,25 @@ namespace GRAL_2001
                 if (Bbulk <= 0f) Bbulk = legacyRhoExcess;
                 if (Bbulk < 0f) Bbulk = 0f;
 
-                float UgPhys = Program.DenseSpreadFactor * MathF.Sqrt(MathF.Max(0f, 2f * 9.81f * Bbulk * Hbulk));
-                float ugCapByStep = 0.5f * MathF.Min(Program.GralDx, Program.DXK) / MathF.Max(1e-3f, dt);
-                if (!IsFinite(UgPhys) || UgPhys < 0f) UgPhys = 0f;
-                if (!IsFinite(ugCapByStep) || ugCapByStep < 0f) ugCapByStep = 0f;
-                state.Ug = MathF.Min(MathF.Min(UgPhys, MathF.Max(0f, Program.DenseUgMax)), ugCapByStep);
+                float UgPhys;
+                float ugCapByStep = 0f;
+                if (Program.DenseGravityNumericsMode == Program.DenseGravityNumericsModeKind.AdaptiveCfl)
+                {
+                    UgPhys = DenseGasLee2007.ComputeGravitySpreadSpeed(
+                        Program.DenseSpreadFactor, Bbulk, Hbulk);
+                    if (UgPhys > Program.DenseUgAbortLimit)
+                        throw new InvalidOperationException(
+                            $"Dense gravity-spread speed {UgPhys:G9} m/s exceeds DenseUgAbortLimit={Program.DenseUgAbortLimit:G9} m/s; physical velocity was not clipped.");
+                    state.Ug = UgPhys;
+                }
+                else
+                {
+                    UgPhys = Program.DenseSpreadFactor * MathF.Sqrt(MathF.Max(0f, 2f * 9.81f * Bbulk * Hbulk));
+                    ugCapByStep = 0.5f * MathF.Min(Program.GralDx, Program.DXK) / MathF.Max(1e-3f, dt);
+                    if (!IsFinite(UgPhys) || UgPhys < 0f) UgPhys = 0f;
+                    if (!IsFinite(ugCapByStep) || ugCapByStep < 0f) ugCapByStep = 0f;
+                    state.Ug = MathF.Min(MathF.Min(UgPhys, MathF.Max(0f, Program.DenseUgMax)), ugCapByStep);
+                }
                 if (!IsFinite(state.Ug) || state.Ug < 0f) state.Ug = 0f;
 
                 float volumeSourceAdvectiveSpreadScale = 1f;
@@ -1234,42 +1248,42 @@ namespace GRAL_2001
                     float crossFactor = MathF.Max(0f, Program.DenseSpreadCrossWindFactor);
                     float vPar = state.Ug * alongFactor * par;
                     float vCross = state.Ug * crossFactor * cross;
-                    float vcap = 0.5f * MathF.Min(Program.GralDx, Program.DXK) / MathF.Max(1e-3f, dt);
                     if (!IsFinite(vPar)) vPar = 0f;
                     if (!IsFinite(vCross)) vCross = 0f;
-                    if (!IsFinite(vcap) || vcap < 0f) vcap = 0f;
 
-                    if (Program.DenseEllipticCapMode == 1)
+                    if (Program.DenseGravityNumericsMode == Program.DenseGravityNumericsModeKind.LegacyVelocityCap)
                     {
-                        float alongCap = MathF.Max(0f, Program.DenseAlongStepCapFactor) * vcap;
-                        float crossCap = MathF.Max(0f, Program.DenseCrossStepCapFactor) * vcap;
-
-                        if (alongCap > 0f)
+                        float vcap = 0.5f * MathF.Min(Program.GralDx, Program.DXK) / MathF.Max(1e-3f, dt);
+                        if (!IsFinite(vcap) || vcap < 0f) vcap = 0f;
+                        if (Program.DenseEllipticCapMode == 1)
                         {
-                            vPar = Math.Clamp(vPar, -alongCap, alongCap);
+                            float alongCap = MathF.Max(0f, Program.DenseAlongStepCapFactor) * vcap;
+                            float crossCap = MathF.Max(0f, Program.DenseCrossStepCapFactor) * vcap;
+                            if (alongCap > 0f)
+                                vPar = Math.Clamp(vPar, -alongCap, alongCap);
+                            if (crossCap > 0f)
+                                vCross = Math.Clamp(vCross, -crossCap, crossCap);
                         }
-                        if (crossCap > 0f)
+                        float vx = vPar * eWindX + vCross * eCrossX;
+                        float vy = vPar * eWindY + vCross * eCrossY;
+                        if (Program.DenseEllipticCapMode != 1)
                         {
-                            vCross = Math.Clamp(vCross, -crossCap, crossCap);
+                            float vmag = MathF.Sqrt(MathF.Max(0f, vx * vx + vy * vy));
+                            if (vmag > vcap && vmag > 1e-6f)
+                            {
+                                float scale = vcap / vmag;
+                                vx *= scale;
+                                vy *= scale;
+                            }
                         }
+                        Ugs = vx;
+                        Vgs = vy;
                     }
-
-                    float vx = vPar * eWindX + vCross * eCrossX;
-                    float vy = vPar * eWindY + vCross * eCrossY;
-
-                    if (Program.DenseEllipticCapMode != 1)
+                    else
                     {
-                        float vmag = MathF.Sqrt(MathF.Max(0f, vx * vx + vy * vy));
-                        if (vmag > vcap && vmag > 1e-6f)
-                        {
-                            float scale = vcap / vmag;
-                            vx *= scale;
-                            vy *= scale;
-                        }
+                        Ugs = vPar * eWindX + vCross * eCrossX;
+                        Vgs = vPar * eWindY + vCross * eCrossY;
                     }
-
-                    Ugs = vx;
-                    Vgs = vy;
                 }
                 else
                 {
@@ -2546,6 +2560,29 @@ namespace GRAL_2001
                     }
                 }
 
+                // In synchronized mode resolve the immutable dense-column inputs once.
+                // Adaptive CFL and the dense physics kernel must consume this exact same
+                // start-of-step state; neither path is allowed to re-sample the column.
+                DenseColumnPhysicsInputs synchronizedDenseInputs = default;
+                Program.DenseGasState synchronizedDenseState = default;
+                bool hasSynchronizedDenseInputs = false;
+                DenseGasLee2007.AdaptiveCflResult adaptiveCflResult = default;
+                if (synchronizedInstantaneous && Program.GasBuoyancyMode == 1 &&
+                    Program.DenseStates != null && nteil > 0 && nteil < Program.DenseStates.Length)
+                {
+                    synchronizedDenseState = Program.DenseStates[nteil];
+                    Program.DenseGasState routingState = synchronizedDenseState;
+                    routingState.phase = DenseGasLee2007.ResolveDensePhase(
+                        routingState.phase, routingState.hitGroundOnce,
+                        PartHeightAboveTerrain, Program.DenseGroundEps);
+                    float rhoAirForStep = DenseRhoAir();
+                    DenseColumnValue publishedColumn = DenseColumnRuntime.SamplePublishedColumn(
+                        FFCellX, FFCellY, rhoAirForStep);
+                    synchronizedDenseInputs = DenseColumnRuntime.ResolvePhysicsInputs(
+                        routingState, publishedColumn, rhoAirForStep);
+                    hasSynchronizedDenseInputs = true;
+                }
+
                 //time-step calculation
                 if (tunfak == Consts.ParticleIsNotAPortal)
                 {
@@ -2564,6 +2601,44 @@ namespace GRAL_2001
 
                     if (float.IsNaN(idt) || float.IsInfinity(idt)) idt = 0.1f;//20260202
                     idt = Math.Clamp(idt, 0.01F, 0.5F);
+
+                    if (Program.DenseGravityNumericsMode == Program.DenseGravityNumericsModeKind.AdaptiveCfl &&
+                        hasSynchronizedDenseInputs)
+                    {
+                        Program.DensePhase cflPhase = DenseGasLee2007.ResolveDensePhase(
+                            synchronizedDenseState.phase, synchronizedDenseState.hitGroundOnce,
+                            PartHeightAboveTerrain, Program.DenseGroundEps);
+                        float ugPhysical = cflPhase == Program.DensePhase.GroundSpread &&
+                            synchronizedDenseInputs.DenseFeedbackActive
+                            ? DenseGasLee2007.ComputeGravitySpreadSpeed(
+                                Program.DenseSpreadFactor,
+                                MathF.Max(0f, synchronizedDenseInputs.BuoyancyExcess),
+                                MathF.Max(Program.DenseGroundEps, synchronizedDenseInputs.H))
+                            : 0f;
+                        DenseGasLee2007.MeanAdvectionResult cflMean = DenseGasLee2007.ComputeMeanAdvection(
+                            UXint,
+                            UYint,
+                            synchronizedDenseInputs.RhoBulk,
+                            DenseRhoAir(),
+                            synchronizedDenseInputs.H,
+                            Ustern,
+                            cflPhase,
+                            synchronizedDenseState.hitGroundOnce);
+                        float minimumGrid = MathF.Min(
+                            MathF.Min(Program.GralDx, Program.GralDy),
+                            MathF.Min(Program.DXK, Program.DYK));
+                        adaptiveCflResult = DenseGasLee2007.ComputeAdaptiveCflTimeStep(
+                            idt,
+                            minimumGrid,
+                            cflMean.Ux,
+                            cflMean.Uy,
+                            velxold,
+                            velyold,
+                            ugPhysical,
+                            Program.DenseGravityCfl,
+                            Program.DenseUgAbortLimit);
+                        idt = adaptiveCflResult.TimeStep;
+                    }
                     if (exactTimeEventMode)
                         ClampExactEventTimeStep(ref idt, eventCurrentTime, eventNextSampleTime, eventWindowEnd);
                 }
@@ -2663,17 +2738,14 @@ namespace GRAL_2001
                     int cLocal;
                     if (synchronizedInstantaneous)
                     {
-                        DenseColumnValue publishedColumn = DenseColumnRuntime.SamplePublishedColumn(FFCellX, FFCellY, rhoAirLocal);
-                        Program.DenseGasState routingState = state;
-                        if (routingState.phase != Program.DensePhase.Neutral &&
-                            (routingState.hitGroundOnce || PartHeightAboveTerrain <= Program.DenseGroundEps))
-                            routingState.phase = Program.DensePhase.GroundSpread;
-                        DenseColumnPhysicsInputs denseInputs = DenseColumnRuntime.ResolvePhysicsInputs(routingState, publishedColumn, rhoAirLocal);
-                        hLocal = denseInputs.H;
-                        rhoLocal = denseInputs.RhoBulk;
-                        bLocal = denseInputs.BuoyancyExcess;
-                        cLocal = denseInputs.UsesCollectiveColumn && !denseInputs.UsedLocalFallback
-                            ? denseInputs.ParticleCount
+                        if (!hasSynchronizedDenseInputs)
+                            throw new InvalidOperationException(
+                                $"Synchronized dense inputs were not prepared for particle {nteil}.");
+                        hLocal = synchronizedDenseInputs.H;
+                        rhoLocal = synchronizedDenseInputs.RhoBulk;
+                        bLocal = synchronizedDenseInputs.BuoyancyExcess;
+                        cLocal = synchronizedDenseInputs.UsesCollectiveColumn && !synchronizedDenseInputs.UsedLocalFallback
+                            ? synchronizedDenseInputs.ParticleCount
                             : 0;
                     }
                     else
@@ -2696,6 +2768,11 @@ namespace GRAL_2001
                     state.dbgColRhoBulk = rhoLocal;
                     state.dbgColBbulk = bLocal;
                     state.dbgColCount = cLocal;
+                    state.dbgGravityCflDt = Program.DenseGravityNumericsMode == Program.DenseGravityNumericsModeKind.AdaptiveCfl
+                        ? adaptiveCflResult.CflTimeStep
+                        : 0f;
+                    state.dbgCflLimited = Program.DenseGravityNumericsMode == Program.DenseGravityNumericsModeKind.AdaptiveCfl &&
+                        adaptiveCflResult.Limited;
 
                     ApplyDenseLightBuoyancy(ref UXint, ref UYint, ref UZint,
                                             ref state,

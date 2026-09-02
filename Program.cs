@@ -171,6 +171,8 @@ namespace GRAL_2001
                 dbgDenseRandX = 0f,
                 dbgDenseRandY = 0f,
                 dbgMeanWindFactor = 1f,
+                dbgGravityCflDt = 0f,
+                dbgCflLimited = false,
                 dbgColHbulk = 0f,
                 dbgColRhoBulk = 0f,
                 dbgColBbulk = 0f

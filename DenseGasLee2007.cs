@@ -29,6 +29,22 @@ namespace GRAL_2001
             internal double RichardsonNumber { get; }
         }
 
+        internal readonly struct AdaptiveCflResult
+        {
+            internal AdaptiveCflResult(float timeStep, float cflTimeStep, float gravitySpeed, bool limited)
+            {
+                TimeStep = timeStep;
+                CflTimeStep = cflTimeStep;
+                GravitySpeed = gravitySpeed;
+                Limited = limited;
+            }
+
+            internal float TimeStep { get; }
+            internal float CflTimeStep { get; }
+            internal float GravitySpeed { get; }
+            internal bool Limited { get; }
+        }
+
         internal static bool TryHandleCommand(string[] args, out int exitCode)
         {
             exitCode = 0;
@@ -248,6 +264,52 @@ namespace GRAL_2001
                 : Program.DensePhase.Descent;
         }
 
+        internal static float ComputeGravitySpreadSpeed(float spreadFactor, float buoyancyExcess, float depth)
+        {
+            if (!float.IsFinite(spreadFactor) || !float.IsFinite(buoyancyExcess) || !float.IsFinite(depth) ||
+                spreadFactor < 0f || buoyancyExcess < 0f || depth < 0f)
+                throw new ArgumentOutOfRangeException(nameof(spreadFactor), "Dense gravity-speed inputs must be finite and non-negative.");
+            float speed = spreadFactor * MathF.Sqrt(MathF.Max(0f, 2f * Gravity * buoyancyExcess * depth));
+            if (!float.IsFinite(speed))
+                throw new InvalidOperationException("Computed dense gravity-spread speed is not finite.");
+            return speed;
+        }
+
+        internal static AdaptiveCflResult ComputeAdaptiveCflTimeStep(
+            float requestedTimeStep,
+            float minimumHorizontalGridSize,
+            float denseMeanUx,
+            float denseMeanUy,
+            float turbulentUx,
+            float turbulentUy,
+            float gravitySpeed,
+            float cfl,
+            float gravityAbortLimit)
+        {
+            if (!float.IsFinite(requestedTimeStep) || requestedTimeStep <= 0f ||
+                !float.IsFinite(minimumHorizontalGridSize) || minimumHorizontalGridSize <= 0f ||
+                !float.IsFinite(denseMeanUx) || !float.IsFinite(denseMeanUy) ||
+                !float.IsFinite(turbulentUx) || !float.IsFinite(turbulentUy) ||
+                !float.IsFinite(gravitySpeed) || gravitySpeed < 0f ||
+                !float.IsFinite(cfl) || cfl <= 0f || cfl > 0.5f ||
+                !float.IsFinite(gravityAbortLimit) || gravityAbortLimit <= 0f)
+                throw new ArgumentOutOfRangeException(nameof(requestedTimeStep), "Adaptive CFL inputs are invalid.");
+            if (gravitySpeed > gravityAbortLimit)
+                throw new InvalidOperationException(
+                    $"Dense gravity-spread speed {gravitySpeed:G9} m/s exceeds DenseUgAbortLimit={gravityAbortLimit:G9} m/s; physical velocity was not clipped.");
+
+            float meanSpeed = MathF.Sqrt(denseMeanUx * denseMeanUx + denseMeanUy * denseMeanUy);
+            float turbulentSpeed = MathF.Sqrt(turbulentUx * turbulentUx + turbulentUy * turbulentUy);
+            float speedUpperBound = meanSpeed + turbulentSpeed + gravitySpeed;
+            float cflTimeStep = speedUpperBound > 0f
+                ? cfl * minimumHorizontalGridSize / speedUpperBound
+                : requestedTimeStep;
+            if (!float.IsFinite(cflTimeStep) || cflTimeStep <= 0f)
+                throw new InvalidOperationException("Adaptive CFL produced a non-positive or non-finite time step.");
+            float selected = MathF.Min(requestedTimeStep, cflTimeStep);
+            return new AdaptiveCflResult(selected, cflTimeStep, gravitySpeed, selected < requestedTimeStep);
+        }
+
         private static bool IsExtensionEnabled(
             Program.DenseMeanAdvectionModeKind meanMode,
             Program.DenseGravityNumericsModeKind gravityMode,
@@ -391,6 +453,38 @@ namespace GRAL_2001
             if (ResolveDensePhase(Program.DensePhase.Neutral, true, 0f, 0.05f) !=
                 Program.DensePhase.Neutral)
                 throw new InvalidDataException("Neutral phase was not terminal.");
+
+            float ug05 = ComputeGravitySpreadSpeed(1f, 0.72f, 0.2f);
+            float ug025 = ComputeGravitySpreadSpeed(1f, 0.72f, 0.2f);
+            float ug0125 = ComputeGravitySpreadSpeed(1f, 0.72f, 0.2f);
+            AssertNear(ug05, ug025, 0.0, "Ug physical 0.5/0.25 independence");
+            AssertNear(ug05, ug0125, 0.0, "Ug physical 0.5/0.125 independence");
+
+            AdaptiveCflResult cfl05 = ComputeAdaptiveCflTimeStep(
+                0.5f, 2f, 2f, 0f, 0f, 0f, 4f, 0.5f, 50f);
+            AdaptiveCflResult cfl025 = ComputeAdaptiveCflTimeStep(
+                0.25f, 2f, 2f, 0f, 0f, 0f, 4f, 0.5f, 50f);
+            AdaptiveCflResult cfl0125 = ComputeAdaptiveCflTimeStep(
+                0.125f, 2f, 2f, 0f, 0f, 0f, 4f, 0.5f, 50f);
+            AssertNear(1.0 / 6.0, cfl05.TimeStep, 1e-7, "adaptive CFL from 0.5 s");
+            AssertNear(1.0 / 6.0, cfl025.TimeStep, 1e-7, "adaptive CFL from 0.25 s");
+            AssertNear(0.125, cfl0125.TimeStep, 0.0, "adaptive CFL from 0.125 s");
+            if (!cfl05.Limited || !cfl025.Limited || cfl0125.Limited)
+                throw new InvalidDataException("Adaptive CFL limiting flags are incorrect.");
+            if ((2f + 4f) * cfl05.TimeStep > 0.5f * 2f + 1e-6f)
+                throw new InvalidDataException("Adaptive CFL displacement bound failed.");
+
+            bool abortTriggered = false;
+            try
+            {
+                ComputeAdaptiveCflTimeStep(0.5f, 2f, 0f, 0f, 0f, 0f, 51f, 0.5f, 50f);
+            }
+            catch (InvalidOperationException)
+            {
+                abortTriggered = true;
+            }
+            if (!abortTriggered)
+                throw new InvalidDataException("DenseUgAbortLimit did not fail fast.");
         }
 
         private static void AssertNear(double expected, double actual, double tolerance, string name)

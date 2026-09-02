@@ -1729,6 +1729,8 @@ namespace GRAL_2001
             public float dbgAmbientMeanUy;
             public float dbgDenseMeanUx;
             public float dbgDenseMeanUy;
+            public float dbgGravityCflDt;
+            public bool dbgCflLimited;
             public float dbgWind;
             public float dbgWpAbs;
             public float dbgColHbulk;
