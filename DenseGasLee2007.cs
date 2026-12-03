@@ -253,7 +253,8 @@ namespace GRAL_2001
                 throw new ArgumentOutOfRangeException(nameof(ambientUx), "Ambient mean-wind components must be finite.");
 
             if (Program.DenseMeanAdvectionMode != Program.DenseMeanAdvectionModeKind.Lee2007Inertia ||
-                phase == Program.DensePhase.Neutral)
+                phase == Program.DensePhase.Neutral ||
+                (Program.DenseColumnBuoyancyFromMixtureMass && phase == Program.DensePhase.Descent))
             {
                 return new MeanAdvectionResult(ambientUx, ambientUy, 1f, 0.0);
             }
@@ -279,12 +280,15 @@ namespace GRAL_2001
                 : Program.DensePhase.Descent;
         }
 
-        internal static float ComputeGravitySpreadSpeed(float spreadFactor, float buoyancyExcess, float depth)
+        internal static float ComputeGravitySpreadSpeed(float spreadFactor, float buoyancyExcess, float depth, float mixtureHead = 0f)
         {
             if (!float.IsFinite(spreadFactor) || !float.IsFinite(buoyancyExcess) || !float.IsFinite(depth) ||
                 spreadFactor < 0f || buoyancyExcess < 0f || depth < 0f)
                 throw new ArgumentOutOfRangeException(nameof(spreadFactor), "Dense gravity-speed inputs must be finite and non-negative.");
-            float speed = spreadFactor * MathF.Sqrt(MathF.Max(0f, 2f * Gravity * buoyancyExcess * depth));
+            float squaredFrontSpeed = 2f * Gravity * buoyancyExcess * depth;
+            if (Program.DenseGravityHeadLimitedByMixtureMass)
+                squaredFrontSpeed = MathF.Min(squaredFrontSpeed, 2f * Gravity * mixtureHead);
+            float speed = spreadFactor * MathF.Sqrt(MathF.Max(0f, squaredFrontSpeed));
             if (!float.IsFinite(speed))
                 throw new InvalidOperationException("Computed dense gravity-spread speed is not finite.");
             return speed;

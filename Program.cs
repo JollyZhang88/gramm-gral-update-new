@@ -199,6 +199,12 @@ namespace GRAL_2001
                 return;
             }
 
+            if (CoordinateBoxObservations.TryHandleCommand(args, out int boxObservationExitCode))
+            {
+                Environment.ExitCode = boxObservationExitCode;
+                return;
+            }
+
             // This guard intentionally precedes every GRAL output-file mutation, including
             // Problemreport_GRAL.txt deletion and Logfile_GRALCore creation.
             if (!DenseColumnRuntime.TryValidateBeforeAnyOutput(out string denseColumnPreflightError))
@@ -210,6 +216,12 @@ namespace GRAL_2001
             if (!DenseGasLee2007.TryValidateBeforeAnyOutput(out string denseGasPreflightError))
             {
                 Console.Error.WriteLine("[ERR] " + denseGasPreflightError);
+                Environment.ExitCode = 2;
+                return;
+            }
+            if (!CoordinateBoxObservations.TryValidateBeforeAnyOutput(out string boxObservationError))
+            {
+                Console.Error.WriteLine("[ERR] " + boxObservationError);
                 Environment.ExitCode = 2;
                 return;
             }
@@ -357,6 +369,11 @@ namespace GRAL_2001
                     $"InitialCloudDepth={_initCloudDepth}",
                     $"InitialCloudRadius={_initCloudRadius}",
                     $"DenseVertCoeff={DenseVertCoeff}",
+                    $"DenseGroundContactStopsDescent={DenseGroundContactStopsDescent}",
+                    $"DenseMaterialAffineSlumping={DenseMaterialAffineSlumping}",
+                    $"DenseColumnBuoyancyFromMixtureMass={DenseColumnBuoyancyFromMixtureMass}",
+                    $"DenseGravityHeadLimitedByMixtureMass={DenseGravityHeadLimitedByMixtureMass}",
+                    $"DenseVerticalSuppressionOnVariance={DenseVerticalSuppressionOnVariance}",
                     $"UseDenseHorzRandomWalk={UseDenseHorzRandomWalk}",
                     $"DenseHorzCoeff={DenseHorzCoeff}",
                     $"DenseHorzRandomMaxStepFrac={DenseHorzRandomMaxStepFrac}",
@@ -1832,6 +1849,31 @@ namespace GRAL_2001
                 else if (key.Equals("UseDenseTurbulenceSuppression", StringComparison.OrdinalIgnoreCase)) // 20260627 dense-only vertical turbulence response
                 {
                     if (TryParseDenseBool(val, out var parsed)) Program.UseDenseTurbulenceSuppression = parsed;
+                }
+                else if (key.Equals("DenseGroundContactStopsDescent", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!bool.TryParse(val, out DenseGroundContactStopsDescent))
+                        throw new InvalidDataException("DenseGroundContactStopsDescent must be true or false.");
+                }
+                else if (key.Equals("DenseMaterialAffineSlumping", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!bool.TryParse(val, out DenseMaterialAffineSlumping))
+                        throw new InvalidDataException("DenseMaterialAffineSlumping must be true or false.");
+                }
+                else if (key.Equals("DenseColumnBuoyancyFromMixtureMass", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!bool.TryParse(val, out DenseColumnBuoyancyFromMixtureMass))
+                        throw new InvalidDataException("DenseColumnBuoyancyFromMixtureMass must be true or false.");
+                }
+                else if (key.Equals("DenseGravityHeadLimitedByMixtureMass", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!bool.TryParse(val, out DenseGravityHeadLimitedByMixtureMass))
+                        throw new InvalidDataException("DenseGravityHeadLimitedByMixtureMass must be true or false.");
+                }
+                else if (key.Equals("DenseVerticalSuppressionOnVariance", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!bool.TryParse(val, out DenseVerticalSuppressionOnVariance))
+                        throw new InvalidDataException("DenseVerticalSuppressionOnVariance must be true or false.");
                 }
                 else if (key.Equals("UseDenseEntrainmentRelaxation", StringComparison.OrdinalIgnoreCase)) // 20260627 optional entrainment density relaxation
                 {

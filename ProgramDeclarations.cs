@@ -1570,6 +1570,11 @@ namespace GRAL_2001
         public static float AmbientTempK = 293.15f;
         public static float GasDensityRatio0 = 1.0f; // optional override: rho_release/rho_air
         public static float DenseVertCoeff = 0.1f;
+        internal static bool DenseGroundContactStopsDescent = false;
+        internal static bool DenseMaterialAffineSlumping = false;
+        internal static bool DenseColumnBuoyancyFromMixtureMass = false;
+        internal static bool DenseGravityHeadLimitedByMixtureMass = false;
+        internal static bool UsesGroundMixtureInventory => DenseColumnBuoyancyFromMixtureMass || DenseGravityHeadLimitedByMixtureMass;
         public static bool UseDenseHorzRandomWalk = false;
         public static float DenseHorzCoeff = 0.02f;
         public static float DenseHorzRandomMaxStepFrac = 0.25f;
@@ -1589,6 +1594,7 @@ namespace GRAL_2001
         public static float DenseTransitionRiMax = 0.25f; // 20260627 candidate when bulk Richardson number is below this value
         public static float DenseTransitionFrMin = 2.0f; // 20260627 candidate when dense Froude number is above this value
         public static bool UseDenseTurbulenceSuppression = false; // 20260627 dense mode only; neutral mode remains unchanged
+        internal static bool DenseVerticalSuppressionOnVariance = false;
         public static float DenseRiBeta = 5.0f; // 20260627 S_z=(1+beta Ri)^(-p)
         public static float DenseRiPower = 1.0f; // 20260627 S_z=(1+beta Ri)^(-p)
         public static float DenseVerticalSuppressionMin = 0.15f; // 20260627 lower bound for dense vertical turbulence response
@@ -1677,6 +1683,8 @@ namespace GRAL_2001
             public float up, vp, wp;
             public DensePhase phase;
             public float spreadAngle;
+            internal float slumpingRadiusFraction;
+            internal float mixtureGravityHead;
             public float Ug;
             public bool spreadActive;
             public bool hitGroundOnce;

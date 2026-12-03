@@ -63,6 +63,7 @@ namespace GRAL_2001
                 if (ActiveSeries != null)
                     throw new InvalidOperationException("ExactTime snapshot manager is already active.");
                 ActiveSeries = new ExactTimeSnapshotSeries();
+                CoordinateBoxObservations.Start();
             }
         }
 
@@ -95,6 +96,7 @@ namespace GRAL_2001
         internal static void FlushFramesThrough(double completedSimulationTimeSeconds)
         {
             ActiveSeries?.FlushFramesThrough(completedSimulationTimeSeconds);
+            CoordinateBoxObservations.Flush(completedSimulationTimeSeconds, exclusive: false);
         }
 
         internal static void CompleteAndWait()
@@ -106,6 +108,7 @@ namespace GRAL_2001
                 ActiveSeries = null;
             }
             series?.CompleteAndWait();
+            CoordinateBoxObservations.Complete(completed: true);
         }
 
         internal static void Abort()
@@ -117,6 +120,7 @@ namespace GRAL_2001
                 ActiveSeries = null;
             }
             series?.Abort();
+            CoordinateBoxObservations.Complete(completed: false);
         }
     }
 
@@ -222,7 +226,7 @@ namespace GRAL_2001
                 previousParticleId = particle.ParticleId;
                 AccumulateParticle(deterministicBuffer, sampleTimeSeconds,
                     particle.ZCoordinate, particle.TerrainHeight, particle.NormalizedParticleMass,
-                    particle.Xsi, particle.Eta);
+                    particle.Xsi, particle.Eta, ordered: true);
             }
             // This path never consults ThreadLocal or worker identity.  One already ordered,
             // immutable frame is merged before it can be handed to the asynchronous writer.
@@ -236,7 +240,8 @@ namespace GRAL_2001
             float terrainHeight,
             double normalizedParticleMass,
             double xsi,
-            double eta)
+            double eta,
+            bool ordered = false)
         {
             if (normalizedParticleMass <= 0.0 || !double.IsFinite(normalizedParticleMass))
                 return;
@@ -257,6 +262,11 @@ namespace GRAL_2001
             double physicalMassUg = normalizedParticleMass * Program.GridVolume * Program.TAUS;
             if (physicalMassUg <= 0.0 || !double.IsFinite(physicalMassUg))
                 return;
+
+            if (ordered)
+                CoordinateBoxObservations.RecordOrdered(frameId, zCoordinate - terrainHeight, physicalMassUg, xsi, eta);
+            else
+                CoordinateBoxObservations.Record(frameId, zCoordinate - terrainHeight, physicalMassUg, xsi, eta);
 
             double cellVolume = Geometry.CellVolume(k);
             double concentration = physicalMassUg / cellVolume;

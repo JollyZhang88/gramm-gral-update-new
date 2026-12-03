@@ -936,17 +936,8 @@ namespace GRAL_2001
             }
 
             //Clear array Conz5d
-            Parallel.For(1, Program.NII + 2, Program.pOptions, i =>
-            {
-                for (int j = 1; j <= Program.NJJ + 1; j++)
-                {
-                    float[][] conz5d_L = Conz5d[i][j];
-                    for (int k = 1; k <= NKK_Transient; k++)
-                    {
-                        Array.Clear(conz5d_L[k]);
-                    }
-                }
-            });
+            Parallel.For(1, Program.NII + 2, Program.pOptions,
+                i => TransientPresets.ClearTransientRow(Conz5d[i]));
 
             ConzSumCounter++; // increase number of SumCounter;
             if (IWET % TransientTempFileInterval == 0) // each TransientTempFileInterval (default 24) situations -> store arrays temporarily

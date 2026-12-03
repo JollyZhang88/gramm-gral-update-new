@@ -497,14 +497,26 @@ namespace GRAL_2001
             float ustar,
             float sigmaW)
         {
+            float suppression = ResolveDenseVerticalSuppression(ref state, windSpeed, ustar, sigmaW);
+            if (suppression < 1f)
+                velz *= suppression;
+        }
+
+        private static float ResolveDenseVerticalSuppression(
+            ref Program.DenseGasState state,
+            float windSpeed,
+            float ustar,
+            float sigmaW)
+        {
             if (Program.GasBuoyancyMode != 1 || !Program.UseDenseTurbulenceSuppression)
             {
-                return;
+                return 1f;
             }
 
-            if (state.phase == Program.DensePhase.Neutral)
+            if (state.phase == Program.DensePhase.Neutral ||
+                (Program.DenseColumnBuoyancyFromMixtureMass && state.phase == Program.DensePhase.GroundSpread && state.ColumnCount == 0))
             {
-                return;
+                return 1f;
             }
 
             float rhoAir = DenseRhoAir();
@@ -515,7 +527,7 @@ namespace GRAL_2001
             float suppression = metrics.VerticalSuppression;
             if (!IsFinite(suppression) || !(suppression > 0f))
             {
-                return;
+                return 1f;
             }
 
             suppression = Math.Clamp(suppression, Math.Clamp(Program.DenseVerticalSuppressionMin, 0f, 1f), 1f);
@@ -526,10 +538,8 @@ namespace GRAL_2001
             }
 
             if (suppression < 1f)
-            {
-                velz *= suppression; // 20260627 dense-only vertical turbulent response; neutral mode is untouched.
                 state.dbgVerticalSuppression = suppression;
-            }
+            return suppression;
         }
 
         private static float DenseMixFactorForPhase(Program.DensePhase phase)
@@ -1064,9 +1074,12 @@ namespace GRAL_2001
                 }
             }
 
+            Program.DensePhase resolvedPhase = DenseGasLee2007.ResolveDensePhase(
+                state.phase, state.hitGroundOnce, heightAboveTerrain, Program.DenseGroundEps);
+            Program.DensePhase advectionPhase = Program.DenseColumnBuoyancyFromMixtureMass ? resolvedPhase : state.phase;
             if (denseAlive && Program.DenseMeanAdvectionMode == Program.DenseMeanAdvectionModeKind.Lee2007Inertia)
             {
-                bool useCollective = state.phase == Program.DensePhase.GroundSpread || state.hitGroundOnce;
+                bool useCollective = advectionPhase == Program.DensePhase.GroundSpread || state.hitGroundOnce;
                 float leeRho = useCollective && state.RhoBulkLocal > 0f
                     ? state.RhoBulkLocal
                     : rhoBulk;
@@ -1074,7 +1087,7 @@ namespace GRAL_2001
                     ? state.HbulkLocal
                     : MathF.Max(0f, state.cloudDepth);
                 DenseGasLee2007.MeanAdvectionResult meanAdvection = DenseGasLee2007.ComputeMeanAdvection(
-                    ux, uy, leeRho, rhoAir, leeDepth, ustar, state.phase, state.hitGroundOnce);
+                    ux, uy, leeRho, rhoAir, leeDepth, ustar, advectionPhase, state.hitGroundOnce);
                 ux = meanAdvection.Ux;
                 uy = meanAdvection.Uy;
                 state.dbgDenseMeanUx = ux;
@@ -1085,8 +1098,6 @@ namespace GRAL_2001
                     : (float)Math.Min(float.MaxValue, meanAdvection.RichardsonNumber);
             }
 
-            Program.DensePhase resolvedPhase = DenseGasLee2007.ResolveDensePhase(
-                state.phase, state.hitGroundOnce, heightAboveTerrain, Program.DenseGroundEps);
             if (resolvedPhase == Program.DensePhase.GroundSpread)
             {
                 if (state.phase != Program.DensePhase.GroundSpread)
@@ -1159,6 +1170,11 @@ namespace GRAL_2001
 
             if (state.phase == Program.DensePhase.GroundSpread)
             {
+                // The floor takes the mean descent momentum at contact. The
+                // reflected turbulent component continues to evolve separately.
+                if (Program.GasBuoyancyMode == 1 && Program.DenseGroundContactStopsDescent)
+                    state.wp = 0f;
+
                 float uxAmbient = ux;
                 float uyAmbient = uy;
                 DenseEnsureSpreadDirection(ref state, randSpread01, sourceType, sourceIndex, particleX, particleY); // 20260625 separate slumping direction from random diffusion
@@ -1195,7 +1211,10 @@ namespace GRAL_2001
                 if (Hbulk <= 0f) Hbulk = MathF.Max(Program.DenseGroundEps, state.cloudDepth);
 
                 float Bbulk = compatibilityMode ? state.BbulkLocal : denseMetrics.Bbulk;
-                if (Bbulk <= 0f) Bbulk = legacyRhoExcess;
+                if (Program.DenseColumnBuoyancyFromMixtureMass)
+                    Bbulk = state.BbulkLocal;
+                else if (Bbulk <= 0f)
+                    Bbulk = legacyRhoExcess;
                 if (Bbulk < 0f) Bbulk = 0f;
 
                 float UgPhys;
@@ -1203,7 +1222,7 @@ namespace GRAL_2001
                 if (Program.DenseGravityNumericsMode == Program.DenseGravityNumericsModeKind.AdaptiveCfl)
                 {
                     UgPhys = DenseGasLee2007.ComputeGravitySpreadSpeed(
-                        Program.DenseSpreadFactor, Bbulk, Hbulk);
+                        DenseSpreadFactorForParticle(state), Bbulk, Hbulk, state.mixtureGravityHead);
                     if (UgPhys > Program.DenseUgAbortLimit)
                         throw new InvalidOperationException(
                             $"Dense gravity-spread speed {UgPhys:G9} m/s exceeds DenseUgAbortLimit={Program.DenseUgAbortLimit:G9} m/s; physical velocity was not clipped.");
@@ -1600,6 +1619,34 @@ namespace GRAL_2001
             nextSampleTime = EmissionEventScheduler.AdvanceSampleTime(nextSampleTime);
         }
 
+        private static float DenseSpreadFactorForParticle(in Program.DenseGasState state)
+        {
+            return Program.DenseMaterialAffineSlumping
+                ? Program.DenseSpreadFactor * state.slumpingRadiusFraction
+                : Program.DenseSpreadFactor;
+        }
+
+        private static void LabelInitialSlumpingPosition(int particleId, int sourceType, int sourceIndex, double x, double y)
+        {
+            ref Program.DenseGasState state = ref Program.DenseStates[particleId];
+            state.slumpingRadiusFraction = 1f;
+            if (sourceType != Consts.SourceTypeVolume || Program.VS_Shape[sourceIndex] == 1)
+                return;
+
+            double dx = x - Program.VS_X[sourceIndex];
+            double dy = y - Program.VS_Y[sourceIndex];
+            double radius = Program.VS_R[sourceIndex];
+            double distance = Math.Sqrt(dx * dx + dy * dy);
+            if (!(radius > 0) || !double.IsFinite(distance) || distance > radius * (1 + 1e-6))
+                throw new InvalidOperationException("Initial slumping position lies outside the circular source.");
+
+            // Uniform outward speed can empty the cloud interior. An affine
+            // speed keeps the radial ordering and vanishes at the material centre.
+            state.slumpingRadiusFraction = (float)Math.Min(1.0, distance / radius);
+            state.spreadAngle = (float)Math.Atan2(dy, dx);
+            state.spreadActive = true;
+        }
+
         private static void DenseEnsureSpreadDirection(
             ref Program.DenseGasState state,
             float rand01,
@@ -1855,6 +1902,8 @@ namespace GRAL_2001
             }
 
             int SourceType = Program.SourceType[nteil]; // sourcetype
+            if (Program.DenseMaterialAffineSlumping)
+                LabelInitialSlumpingPosition(nteil, SourceType, Kenn_NTeil, xcoord_nteil, ycoord_nteil);
             bool exactTimeEventMode = Program.ExactTimeEventModeEnabled;
             bool synchronizedInstantaneous = exactTimeEventMode &&
                 Program.DenseColumnCouplingMode == Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous;
@@ -2579,7 +2628,7 @@ namespace GRAL_2001
                     DenseColumnValue publishedColumn = DenseColumnRuntime.SamplePublishedColumn(
                         FFCellX, FFCellY, rhoAirForStep);
                     synchronizedDenseInputs = DenseColumnRuntime.ResolvePhysicsInputs(
-                        routingState, publishedColumn, rhoAirForStep);
+                        routingState, publishedColumn, rhoAirForStep, PartHeightAboveTerrain);
                     hasSynchronizedDenseInputs = true;
                 }
 
@@ -2611,9 +2660,10 @@ namespace GRAL_2001
                         float ugPhysical = cflPhase == Program.DensePhase.GroundSpread &&
                             synchronizedDenseInputs.DenseFeedbackActive
                             ? DenseGasLee2007.ComputeGravitySpreadSpeed(
-                                Program.DenseSpreadFactor,
+                                DenseSpreadFactorForParticle(synchronizedDenseState),
                                 MathF.Max(0f, synchronizedDenseInputs.BuoyancyExcess),
-                                MathF.Max(Program.DenseGroundEps, synchronizedDenseInputs.H))
+                                MathF.Max(Program.DenseGroundEps, synchronizedDenseInputs.H),
+                                synchronizedDenseInputs.MixtureHead)
                             : 0f;
                         DenseGasLee2007.MeanAdvectionResult cflMean = DenseGasLee2007.ComputeMeanAdvection(
                             UXint,
@@ -2688,7 +2738,28 @@ namespace GRAL_2001
                 {
                     zahl1 = Math.Clamp(zahl1, -2, 2);
                 }
-                float velz = acc * idt + MathF.Sqrt(Program.C0z * eps * idt) * zahl1 + velzold;
+                float verticalNoise = MathF.Sqrt(Program.C0z * eps * idt) * zahl1;
+                float appliedVarianceFactor = 1f;
+                if (Program.DenseVerticalSuppressionOnVariance)
+                {
+                    synchronizedDenseState.phase = DenseGasLee2007.ResolveDensePhase(synchronizedDenseState.phase,
+                        synchronizedDenseState.hitGroundOnce, PartHeightAboveTerrain, Program.DenseGroundEps);
+                    synchronizedDenseState.HbulkLocal = synchronizedDenseInputs.H;
+                    synchronizedDenseState.BbulkLocal = synchronizedDenseInputs.BuoyancyExcess;
+                    synchronizedDenseState.ColumnCount = synchronizedDenseInputs.ParticleCount;
+                    appliedVarianceFactor = ResolveDenseVerticalSuppression(ref synchronizedDenseState,
+                        windge, Ustern, MathF.Sqrt(MathF.Max(0f, varw)));
+                    if (appliedVarianceFactor < 1f)
+                    {
+                        if (skew != 0f || dvarw != 0f || dskew != 0f || dcurt != 0f || curt != 3f * varw2)
+                            throw new InvalidOperationException("Dense variance suppression requires local Gaussian background moments.");
+                        // Scaling variance and dissipation by the same factor keeps the
+                        // Gaussian drift rate. Scale only the innovation; damping the
+                        // full state at every step would make the variance vanish as dt shrinks.
+                        verticalNoise *= MathF.Sqrt(appliedVarianceFactor);
+                    }
+                }
+                float velz = acc * idt + verticalNoise + velzold;
                 
                 //******************************************************************************************************************** OETTL, 31 AUG 2016
                 //in adjecent cells to vertical solid walls, turbulent velocities are only allowed in the direction away from the wall
@@ -2775,6 +2846,7 @@ namespace GRAL_2001
                     state.RhoBulkLocal = rhoLocal;
                     state.BbulkLocal = bLocal;
                     state.ColumnCount = cLocal;
+                    state.mixtureGravityHead = synchronizedDenseInputs.MixtureHead;
 
                     // mirror to dbg fields
                     state.dbgColHbulk = hLocal;
@@ -2799,12 +2871,11 @@ namespace GRAL_2001
                                             ycoord_nteil,
                                             Ustern,
                                             MathF.Sqrt(MathF.Max(0f, varw))); // 20260627 pass ambient turbulence scales for dense Ri/Fr diagnostics
-                    ApplyDenseTurbulenceSuppression(
-                        ref state,
-                        ref velz,
-                        windge,
-                        Ustern,
-                        MathF.Sqrt(MathF.Max(0f, varw)));
+                    if (Program.DenseVerticalSuppressionOnVariance)
+                        state.dbgVerticalSuppression = appliedVarianceFactor;
+                    else
+                        ApplyDenseTurbulenceSuppression(ref state, ref velz, windge, Ustern,
+                            MathF.Sqrt(MathF.Max(0f, varw)));
                     //20260305dbg
                     if (Program.GasBuoyancyMode == 1 &&
                         nteil <= 3 &&

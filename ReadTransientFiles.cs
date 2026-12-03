@@ -499,7 +499,7 @@ namespace GRAL_2001
                                                 {
                                                     for (int k = minindex; k <= maxindex; k++)
                                                     {
-                                                        Program.Conz4d[i][j][k][IQ] = rb.ReadSingle();
+                                                        TransientPresets.GetWritableCell(Program.Conz4d, i, j, k)[IQ] = rb.ReadSingle();
                                                     } // loop over vertical layers with concentration values
                                                 }
                                             }

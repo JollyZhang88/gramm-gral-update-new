@@ -132,13 +132,15 @@ namespace GRAL_2001
         internal readonly float RhoBulk;
         internal readonly float BuoyancyExcess;
         internal readonly int ParticleCount;
+        internal readonly float MixtureHead;
 
-        internal DenseColumnValue(float h, float rhoBulk, float buoyancyExcess, int particleCount)
+        internal DenseColumnValue(float h, float rhoBulk, float buoyancyExcess, int particleCount, float mixtureHead = 0f)
         {
             H = h;
             RhoBulk = rhoBulk;
             BuoyancyExcess = buoyancyExcess;
             ParticleCount = particleCount;
+            MixtureHead = mixtureHead;
         }
 
         internal bool HasData => ParticleCount > 0;
@@ -153,6 +155,7 @@ namespace GRAL_2001
         internal readonly float RhoBulk;
         internal readonly float BuoyancyExcess;
         internal readonly int ParticleCount;
+        internal readonly float MixtureHead;
 
         internal DenseColumnPhysicsInputs(
             bool denseFeedbackActive,
@@ -161,7 +164,8 @@ namespace GRAL_2001
             float h,
             float rhoBulk,
             float buoyancyExcess,
-            int particleCount)
+            int particleCount,
+            float mixtureHead = 0f)
         {
             DenseFeedbackActive = denseFeedbackActive;
             UsesCollectiveColumn = usesCollectiveColumn;
@@ -170,6 +174,7 @@ namespace GRAL_2001
             RhoBulk = rhoBulk;
             BuoyancyExcess = buoyancyExcess;
             ParticleCount = particleCount;
+            MixtureHead = mixtureHead;
         }
     }
 
@@ -180,11 +185,14 @@ namespace GRAL_2001
     /// </summary>
     internal sealed class DenseColumnSnapshot
     {
-        private struct Aggregate
+        internal struct Aggregate
         {
             internal KahanSum SumH;
             internal KahanSum SumRho;
             internal int Count;
+            internal KahanSum GroundMass;
+            internal KahanSum GroundHeightMoment;
+            internal int GroundCount;
 
             internal void Add(float height, float rho)
             {
@@ -197,7 +205,40 @@ namespace GRAL_2001
         private readonly int Width;
         private readonly int Height;
         private readonly Aggregate[] Cells;
+        private readonly int[] OccupiedCells;
         private readonly bool Smooth3x3;
+        private readonly DenseColumnValue[] CachedSamples;
+        private readonly float CachedAmbientDensity;
+
+        // The driver joins all particle readers before building the next field.
+        // Two buffers keep the field currently being sampled immutable.
+        internal sealed class Storage
+        {
+            private Aggregate[] first;
+            private Aggregate[] second;
+            private DenseColumnValue[] firstSamples;
+            private DenseColumnValue[] secondSamples;
+            private bool useFirst;
+
+            internal Aggregate[] Acquire(int length)
+            {
+                useFirst = !useFirst;
+                ref Aggregate[] cells = ref (useFirst ? ref first : ref second);
+                if (cells == null || cells.Length != length)
+                    cells = new Aggregate[length];
+                else
+                    Array.Clear(cells);
+                return cells;
+            }
+
+            internal DenseColumnValue[] AcquireSamples(int length)
+            {
+                ref DenseColumnValue[] samples = ref (useFirst ? ref firstSamples : ref secondSamples);
+                if (samples == null || samples.Length != length)
+                    samples = new DenseColumnValue[length];
+                return samples;
+            }
+        }
 
         internal double PublishedTimeSeconds { get; }
         internal int ContributingParticleCount { get; }
@@ -208,21 +249,30 @@ namespace GRAL_2001
             double publishedTimeSeconds,
             bool smooth3x3,
             Aggregate[] cells,
-            int contributingParticleCount)
+            int contributingParticleCount,
+            int[] occupiedCells,
+            DenseColumnValue[] cachedSamples = null,
+            float cachedAmbientDensity = 0f)
         {
             Width = width;
             Height = height;
             PublishedTimeSeconds = publishedTimeSeconds;
             Smooth3x3 = smooth3x3;
             Cells = cells;
+            OccupiedCells = occupiedCells;
             ContributingParticleCount = contributingParticleCount;
+            CachedSamples = cachedSamples;
+            CachedAmbientDensity = cachedAmbientDensity;
+            if (cachedSamples != null)
+                foreach (int cellId in occupiedCells)
+                    cachedSamples[cellId] = ComputeSample(cellId % width, cellId / width, cachedAmbientDensity);
         }
 
         internal static DenseColumnSnapshot Empty(int width, int height, double publishedTimeSeconds, bool smooth3x3)
         {
             ValidateDimensions(width, height);
             return new DenseColumnSnapshot(width, height, publishedTimeSeconds, smooth3x3,
-                new Aggregate[checked(width * height)], 0);
+                new Aggregate[checked(width * height)], 0, Array.Empty<int>());
         }
 
         internal static DenseColumnSnapshot Build(
@@ -230,7 +280,10 @@ namespace GRAL_2001
             int height,
             double publishedTimeSeconds,
             bool smooth3x3,
-            IEnumerable<DenseColumnParticleSample> samples)
+            IEnumerable<DenseColumnParticleSample> samples,
+            bool ordered = false,
+            Storage storage = null,
+            float cacheAmbientDensity = 0f)
         {
             ValidateDimensions(width, height);
             if (!double.IsFinite(publishedTimeSeconds) || publishedTimeSeconds < 0.0)
@@ -238,10 +291,16 @@ namespace GRAL_2001
             if (samples == null)
                 throw new ArgumentNullException(nameof(samples));
 
-            Aggregate[] cells = new Aggregate[checked(width * height)];
+            int length = checked(width * height);
+            Aggregate[] cells = storage == null ? new Aggregate[length] : storage.Acquire(length);
+            var occupied = new List<int>();
             int accepted = 0;
-            foreach (DenseColumnParticleSample sample in samples.OrderBy(item => item.ParticleId))
+            int previousParticleId = 0;
+            foreach (DenseColumnParticleSample sample in ordered ? samples : samples.OrderBy(item => item.ParticleId))
             {
+                if (ordered && sample.ParticleId <= previousParticleId)
+                    throw new InvalidDataException("Column samples must be in particle ID order.");
+                previousParticleId = sample.ParticleId;
                 if (!sample.Active || !(sample.Mass > 0.0) || !double.IsFinite(sample.Mass))
                     continue;
                 if (sample.Phase == Program.DensePhase.Neutral)
@@ -255,11 +314,22 @@ namespace GRAL_2001
                     continue;
 
                 int index = checked(sample.CellY * width + sample.CellX);
+                if (cells[index].Count == 0)
+                    occupied.Add(index);
                 cells[index].Add(sample.HeightAboveTerrain, sample.RhoBulk);
+                if (Program.UsesGroundMixtureInventory && sample.Phase == Program.DensePhase.GroundSpread &&
+                    sample.HeightAboveTerrain <= Program.DZK_Trans[1])
+                {
+                    cells[index].GroundMass.Add(sample.Mass);
+                    cells[index].GroundHeightMoment.Add(sample.Mass * sample.HeightAboveTerrain);
+                    cells[index].GroundCount++;
+                }
                 checked { accepted++; }
             }
 
-            return new DenseColumnSnapshot(width, height, publishedTimeSeconds, smooth3x3, cells, accepted);
+            occupied.Sort();
+            return new DenseColumnSnapshot(width, height, publishedTimeSeconds, smooth3x3,
+                cells, accepted, occupied.ToArray(), storage?.AcquireSamples(length), cacheAmbientDensity);
         }
 
         internal DenseColumnValue Sample(int cellX, int cellY, float rhoAir)
@@ -269,10 +339,22 @@ namespace GRAL_2001
             if (!float.IsFinite(rhoAir) || rhoAir <= 0f)
                 throw new ArgumentOutOfRangeException(nameof(rhoAir));
 
+            int cellId = cellY * Width + cellX;
+            if (CachedSamples != null && rhoAir == CachedAmbientDensity && Cells[cellId].Count > 0)
+                return CachedSamples[cellId];
+
+            return ComputeSample(cellX, cellY, rhoAir);
+        }
+
+        private DenseColumnValue ComputeSample(int cellX, int cellY, float rhoAir)
+        {
             int xMin = Smooth3x3 ? Math.Max(0, cellX - 1) : cellX;
             int xMax = Smooth3x3 ? Math.Min(Width - 1, cellX + 1) : cellX;
             int yMin = Smooth3x3 ? Math.Max(0, cellY - 1) : cellY;
             int yMax = Smooth3x3 ? Math.Min(Height - 1, cellY + 1) : cellY;
+
+            if (Program.DenseColumnBuoyancyFromMixtureMass)
+                return SampleGroundMass(xMin, xMax, yMin, yMax, rhoAir);
 
             KahanSum sumH = default;
             KahanSum sumRho = default;
@@ -281,7 +363,7 @@ namespace GRAL_2001
             {
                 for (int x = xMin; x <= xMax; x++)
                 {
-                    Aggregate cell = Cells[y * Width + x];
+                    ref readonly Aggregate cell = ref Cells[y * Width + x];
                     if (cell.Count <= 0)
                         continue;
                     sumH.Add(cell.SumH.Value);
@@ -296,16 +378,49 @@ namespace GRAL_2001
             float h = (float)(sumH.Value / count);
             float rho = (float)(sumRho.Value / count);
             float excess = MathF.Max(0f, (rho - rhoAir) / MathF.Max(1e-6f, rhoAir));
-            return new DenseColumnValue(h, rho, excess, count);
+            float mixtureHead = Program.DenseGravityHeadLimitedByMixtureMass
+                ? SampleGroundMass(xMin, xMax, yMin, yMax, rhoAir).MixtureHead
+                : 0f;
+            return new DenseColumnValue(h, rho, excess, count, mixtureHead);
         }
 
-        internal IEnumerable<(int CellId, double SumH, double SumRho, int Count)> EnumerateRawCells()
+        private DenseColumnValue SampleGroundMass(int xMin, int xMax, int yMin, int yMax, float rhoAir)
         {
-            for (int cellId = 0; cellId < Cells.Length; cellId++)
+            KahanSum mass = default;
+            KahanSum heightMoment = default;
+            int count = 0;
+            for (int y = yMin; y <= yMax; y++)
             {
-                Aggregate cell = Cells[cellId];
-                if (cell.Count > 0)
-                    yield return (cellId, cell.SumH.Value, cell.SumRho.Value, cell.Count);
+                for (int x = xMin; x <= xMax; x++)
+                {
+                    ref readonly Aggregate cell = ref Cells[y * Width + x];
+                    if (cell.GroundCount == 0)
+                        continue;
+                    mass.Add(cell.GroundMass.Value);
+                    heightMoment.Add(cell.GroundHeightMoment.Value);
+                    count += cell.GroundCount;
+                }
+            }
+
+            if (count == 0)
+                return new DenseColumnValue(0f, rhoAir, 0f, 0);
+
+            // B*H equals excess source-mixture volume per horizontal area.
+            // The layer must have room for at least the undiluted mixture volume.
+            double area = (double)Program.DXK * Program.DYK * (xMax - xMin + 1) * (yMax - yMin + 1);
+            double sourceDensity = rhoAir * (double)Program.GasDensityRatio0;
+            double tagDepth = mass.Value * Program.GridVolume * Program.TAUS * 1e-9 / (sourceDensity * area);
+            double depth = Math.Max(Program.DenseGroundEps, Math.Max(tagDepth, 2.0 * heightMoment.Value / mass.Value));
+            float excess = (float)(tagDepth / depth * (Program.GasDensityRatio0 - 1.0));
+            return new DenseColumnValue((float)depth, rhoAir * (1f + excess), excess, count,
+                (float)(tagDepth * (Program.GasDensityRatio0 - 1.0)));
+        }
+
+        internal IEnumerable<(int CellId, Aggregate Values)> EnumerateRawCells()
+        {
+            foreach (int cellId in OccupiedCells)
+            {
+                yield return (cellId, Cells[cellId]);
             }
         }
 
@@ -557,7 +672,7 @@ namespace GRAL_2001
                         Program.Conz3dm[key.A][key.B][key.C][key.D] += CheckedFloat(value, key.Field);
                         break;
                     case DeterministicReductionField.Conz5d:
-                        Program.Conz5d[key.A][key.B][key.C][key.D] += CheckedFloat(value, key.Field);
+                        TransientPresets.GetWritableCell(Program.Conz5d, key.A, key.B, key.C)[key.D] += CheckedFloat(value, key.Field);
                         break;
                     case DeterministicReductionField.ConzSsum:
                         Program.ConzSsum[key.A][key.B][key.C] += CheckedFloat(value, key.Field);
@@ -809,6 +924,23 @@ namespace GRAL_2001
             if (!string.IsNullOrWhiteSpace(Program.DenseColumnConfigurationError))
                 throw new InvalidDataException(Program.DenseColumnConfigurationError);
 
+            if (Program.DenseVerticalSuppressionOnVariance &&
+                (Program.DenseColumnCouplingMode != Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous ||
+                 Program.GasBuoyancyMode != 1 || !Program.UseDenseTurbulenceSuppression || Program.Topo != Consts.TerrainFlat))
+                throw new InvalidDataException("DenseVerticalSuppressionOnVariance requires flat terrain and synchronized heavy-gas turbulence suppression.");
+            if (Program.DenseMaterialAffineSlumping &&
+                (Program.DenseColumnCouplingMode != Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous ||
+                 Program.DenseGravityNumericsMode != Program.DenseGravityNumericsModeKind.AdaptiveCfl ||
+                 Program.GasBuoyancyMode != 1 || !Program.UseDenseVolumeSourceFootprint ||
+                 Program.UseDenseVolumeSourceAdvectionScaling))
+                throw new InvalidDataException("DenseMaterialAffineSlumping requires a synchronized heavy-gas run with adaptive CFL and unscaled volume footprints.");
+            if (Program.UsesGroundMixtureInventory &&
+                (Program.DenseColumnCouplingMode != Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous ||
+                 Program.DenseGravityNumericsMode != Program.DenseGravityNumericsModeKind.AdaptiveCfl ||
+                 Program.GasBuoyancyMode != 1 || Program.Topo != Consts.TerrainFlat ||
+                 !(Program.GasDensityRatio0 > 1f) || !float.IsFinite(Program.GasDensityRatio0)))
+                throw new InvalidDataException("Mixture-mass ground inventory requires synchronized flat-ground heavy gas with adaptive CFL and a density ratio above one.");
+
             if (Program.DenseColumnCouplingMode == Program.DenseColumnCouplingModeKind.LegacyOnline &&
                 Program.UseFixedRndSeedVal && Program.pOptions.MaxDegreeOfParallelism > 1 &&
                 Program.GasBuoyancyMode == 1)
@@ -986,7 +1118,10 @@ namespace GRAL_2001
             if (IsSnapshotTime(targetTime))
             {
                 if (Program.Enable3DSnapshots)
+                {
                     RecordDeterministicSnapshot(targetTime);
+                    ExactTimeSnapshotManager.FlushFramesThrough(targetTime);
+                }
                 if (Program.DenseReceptorSamplingMode ==
                     Program.DenseReceptorSamplingModeKind.ParticlePuffExactTime)
                     receptorFrameHash = RecordParticlePuffFrame(targetTime);
@@ -1141,7 +1276,7 @@ namespace GRAL_2001
 
         private static DenseColumnSnapshot BuildSnapshotFromCurrentParticles(double targetTime)
         {
-            List<DenseColumnParticleSample> samples = new List<DenseColumnParticleSample>();
+            ColumnSamples.Clear();
             for (int particleId = 1; particleId <= Program.NTEILMAX; particleId++)
             {
                 ParticleIntegrationState owner = ParticleStates[particleId];
@@ -1159,7 +1294,7 @@ namespace GRAL_2001
                     ? Program.AHK[cellX][cellY]
                     : 0f;
                 Program.DenseGasState denseState = Program.DenseStates[particleId];
-                samples.Add(new DenseColumnParticleSample(
+                ColumnSamples.Add(new DenseColumnParticleSample(
                     particleId,
                     cellX,
                     cellY,
@@ -1176,8 +1311,11 @@ namespace GRAL_2001
                 Math.Max(2, Program.NJJ + 2),
                 targetTime,
                 Program.DenseColumnSmooth3x3,
-                samples);
+                ColumnSamples, ordered: true, storage: ColumnStorage, cacheAmbientDensity: Zeitschleife.DenseRhoAir());
         }
+
+        private static readonly List<DenseColumnParticleSample> ColumnSamples = new();
+        private static readonly DenseColumnSnapshot.Storage ColumnStorage = new();
 
         private static IEnumerable<double> EnumerateSnapshotTimes()
         {
@@ -1271,13 +1409,14 @@ namespace GRAL_2001
             LayerPhysicsSummary physicsSummary = ConsumeLayerPhysicsDiagnostics();
             int active = 0;
             using IncrementalHash particleHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            byte[] particleRecord = new byte[256];
+            byte[] particleRecord = DeterminismHashBuffer;
+            int particleBytes = 0;
             for (int particleId = 1; particleId <= Program.NTEILMAX; particleId++)
             {
                 ParticleIntegrationState owner = ParticleStates[particleId];
                 bool isActive = owner != null && owner.Active && !owner.Completed;
                 if (isActive) active++;
-                int offset = 0;
+                int offset = particleBytes;
                 WriteInt32(particleRecord, ref offset, particleId);
                 WriteByte(particleRecord, ref offset, isActive ? (byte)1 : (byte)0);
                 WriteInt32(particleRecord, ref offset, Program.ParticleSource[particleId]);
@@ -1303,16 +1442,29 @@ namespace GRAL_2001
                 WriteByte(particleRecord, ref offset, hasDenseState ? (byte)1 : (byte)0);
                 if (hasDenseState)
                     WriteDenseStateRecord(particleRecord, ref offset, Program.DenseStates[particleId]);
-                particleHash.AppendData(particleRecord.AsSpan(0, offset));
+                particleBytes = offset;
+                if (particleBytes > particleRecord.Length - 256)
+                {
+                    particleHash.AppendData(particleRecord.AsSpan(0, particleBytes));
+                    particleBytes = 0;
+                }
             }
+            if (particleBytes > 0)
+                particleHash.AppendData(particleRecord.AsSpan(0, particleBytes));
 
             using IncrementalHash columnHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            foreach ((int cellId, double sumH, double sumRho, int count) in snapshot.EnumerateRawCells())
+            foreach ((int cellId, DenseColumnSnapshot.Aggregate cell) in snapshot.EnumerateRawCells())
             {
                 AppendInt32(columnHash, cellId);
-                AppendDouble(columnHash, sumH);
-                AppendDouble(columnHash, sumRho);
-                AppendInt32(columnHash, count);
+                AppendDouble(columnHash, cell.SumH.Value);
+                AppendDouble(columnHash, cell.SumRho.Value);
+                AppendInt32(columnHash, cell.Count);
+                if (Program.UsesGroundMixtureInventory)
+                {
+                    AppendDouble(columnHash, cell.GroundMass.Value);
+                    AppendDouble(columnHash, cell.GroundHeightMoment.Value);
+                    AppendInt32(columnHash, cell.GroundCount);
+                }
             }
 
             long fallbackCount = CurrentDenseColumnLocalFallbackCount();
@@ -1339,6 +1491,8 @@ namespace GRAL_2001
                 lee_ri_star_contains_infinity = physicsSummary.RiStarHasInfinity
             };
         }
+
+        private static readonly byte[] DeterminismHashBuffer = new byte[64 * 1024];
 
         private static LayerPhysicsSummary ConsumeLayerPhysicsDiagnostics()
         {
@@ -1419,6 +1573,10 @@ namespace GRAL_2001
             WriteSingle(buffer, ref offset, state.spreadDirX); WriteSingle(buffer, ref offset, state.spreadDirY);
             WriteSingle(buffer, ref offset, state.HbulkLocal); WriteSingle(buffer, ref offset, state.RhoBulkLocal);
             WriteSingle(buffer, ref offset, state.BbulkLocal); WriteInt32(buffer, ref offset, state.ColumnCount);
+            if (Program.DenseMaterialAffineSlumping)
+                WriteSingle(buffer, ref offset, state.slumpingRadiusFraction);
+            if (Program.DenseGravityHeadLimitedByMixtureMass)
+                WriteSingle(buffer, ref offset, state.mixtureGravityHead);
         }
 
         private static void WriteByte(Span<byte> buffer, ref int offset, byte value)
@@ -1557,7 +1715,8 @@ namespace GRAL_2001
         internal static DenseColumnPhysicsInputs ResolvePhysicsInputs(
             in Program.DenseGasState state,
             in DenseColumnValue column,
-            float rhoAir)
+            float rhoAir,
+            float heightAboveTerrain = 0f)
         {
             if (state.phase == Program.DensePhase.Neutral)
                 return new DenseColumnPhysicsInputs(false, false, false, 0f, rhoAir, 0f, 0);
@@ -1569,9 +1728,13 @@ namespace GRAL_2001
             if (!groundSpread)
                 return new DenseColumnPhysicsInputs(true, false, false, localH, localRho, localExcess, 0);
 
+            if (Program.DenseColumnBuoyancyFromMixtureMass && (!column.HasData || heightAboveTerrain > Program.DZK_Trans[1]))
+                return new DenseColumnPhysicsInputs(false, false, false, 0f, rhoAir, 0f, 0);
+
             if (column.HasData)
                 return new DenseColumnPhysicsInputs(true, true, false, MathF.Max(Program.DenseGroundEps, column.H),
-                    column.RhoBulk, column.BuoyancyExcess, column.ParticleCount);
+                    column.RhoBulk, column.BuoyancyExcess, column.ParticleCount,
+                    heightAboveTerrain <= Program.DZK_Trans[1] ? column.MixtureHead : 0f);
 
             DenseColumnDeterministicReduction.IncrementDenseColumnLocalFallback();
             return new DenseColumnPhysicsInputs(true, true, true, localH, localRho, localExcess, 0);
@@ -1659,6 +1822,56 @@ namespace GRAL_2001
             return tokens.Length == 0 ? string.Empty : tokens[0];
         }
 
+        private static void TestMixtureMassColumn()
+        {
+            bool savedMode = Program.DenseColumnBuoyancyFromMixtureMass;
+            bool savedLimit = Program.DenseGravityHeadLimitedByMixtureMass;
+            float savedRatio = Program.GasDensityRatio0;
+            var savedDx = Program.DXK;
+            var savedDy = Program.DYK;
+            var savedVolume = Program.GridVolume;
+            var savedTaus = Program.TAUS;
+            float savedThickness = Program.DZK_Trans[1];
+            try
+            {
+                Program.DenseColumnBuoyancyFromMixtureMass = true;
+                Program.GasDensityRatio0 = 2f;
+                Program.DXK = 2f;
+                Program.DYK = 2f;
+                Program.DZK_Trans[1] = 2f;
+                Program.GridVolume = 1;
+                Program.TAUS = 1;
+                var samples = new[]
+                {
+                    new DenseColumnParticleSample(1, 2, 2, 1, .25f, 2f, 8e9, true, Program.DensePhase.GroundSpread),
+                    new DenseColumnParticleSample(2, 2, 2, 1, 3f, 2f, 80e9, true, Program.DensePhase.GroundSpread),
+                    new DenseColumnParticleSample(3, 2, 2, 1, .25f, 2f, 80e9, true, Program.DensePhase.Descent)
+                };
+                DenseColumnValue column = DenseColumnSnapshot.Build(4, 4, 1, false, samples).Sample(2, 2, 1f);
+                AssertEqual(1, column.ParticleCount, "ground-layer mass membership");
+                AssertNear(1.0, column.H, 1e-7, "source volume depth");
+                AssertNear(1.0, column.H * column.BuoyancyExcess, 1e-7, "mass-derived column buoyancy head");
+                var state = new Program.DenseGasState { phase = Program.DensePhase.GroundSpread };
+                if (ResolvePhysicsInputs(state, column, 1f, 3f).DenseFeedbackActive)
+                    throw new InvalidDataException("Ground-layer pressure acted on a lofted particle.");
+
+                Program.DenseGravityHeadLimitedByMixtureMass = true;
+                float limitedSpeed = DenseGasLee2007.ComputeGravitySpreadSpeed(1f, 1f, 2f, column.MixtureHead);
+                AssertNear(Math.Sqrt(2.0 * 9.81), limitedSpeed, 5e-7, "ground-inventory gravity-speed limit");
+            }
+            finally
+            {
+                Program.DenseColumnBuoyancyFromMixtureMass = savedMode;
+                Program.DenseGravityHeadLimitedByMixtureMass = savedLimit;
+                Program.GasDensityRatio0 = savedRatio;
+                Program.DXK = savedDx;
+                Program.DYK = savedDy;
+                Program.DZK_Trans[1] = savedThickness;
+                Program.GridVolume = savedVolume;
+                Program.TAUS = savedTaus;
+            }
+        }
+
         private static void RunSelfTest()
         {
             const float rhoAir = 1f;
@@ -1683,6 +1896,13 @@ namespace GRAL_2001
             AssertNear(13.0 / 3.0, pooled.H, 1e-6, "pooled 3x3 H");
             AssertNear(4.0, pooled.RhoBulk, 1e-7, "pooled 3x3 rhoBulk");
             AssertEqual(3, smooth.ContributingParticleCount, "causal active particle count");
+
+            DenseColumnSnapshot cached = DenseColumnSnapshot.Build(6, 6, 1.0, true, samples,
+                storage: new DenseColumnSnapshot.Storage(), cacheAmbientDensity: rhoAir);
+            DenseColumnValue cachedCell = cached.Sample(2, 2, rhoAir);
+            AssertNear(pooled.H, cachedCell.H, 0, "cached height");
+            AssertNear(pooled.BuoyancyExcess, cachedCell.BuoyancyExcess, 0, "cached density contrast");
+            AssertEqual(pooled.ParticleCount, cachedCell.ParticleCount, "cached sample count");
 
             Program.DenseGasState state = Program.CreateInitialDenseGasState();
             state.cloudDepth = 2f;
@@ -1739,6 +1959,8 @@ namespace GRAL_2001
 
             DenseColumnSnapshot beforeRelease = DenseColumnSnapshot.Build(6, 6, 0.999, true, samples);
             AssertEqual(0, beforeRelease.ContributingParticleCount, "future-state exclusion");
+
+            TestMixtureMassColumn();
 
             double[] boundaries = BuildGlobalBoundaries(2.0, 0.5,
                 new[] { 0.0, 1.0 }, new[] { 1.0, 2.0 }, new[] { 2.0 });

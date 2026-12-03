@@ -12,6 +12,7 @@
 
 using System;
 using System.IO;
+using System.Threading;
 
 namespace GRAL_2001
 {
@@ -20,6 +21,65 @@ namespace GRAL_2001
     /// </summary> 
     class TransientPresets
     {
+        private static float[][] EmptyColumn;
+
+        private static float[][][][] CreateTransientGrid()
+        {
+            if (EmptyColumn == null)
+            {
+                return Program.CreateArray<float[][][]>(Program.NII + 2, () =>
+                    Program.CreateArray<float[][]>(Program.NJJ + 2, () =>
+                        Program.CreateArray<float[]>(Program.NKK_Transient + 2, () =>
+                            new float[Program.SourceGroups.Count + 1])));
+            }
+
+            return Program.CreateArray<float[][][]>(Program.NII + 2, () =>
+            {
+                var row = new float[Program.NJJ + 2][][];
+                Array.Fill(row, EmptyColumn);
+                return row;
+            });
+        }
+
+        internal static float[] GetWritableCell(float[][][][] grid, int i, int j, int k)
+        {
+            if (EmptyColumn == null)
+                return grid[i][j][k];
+
+            ref float[][] columnSlot = ref grid[i][j];
+            float[][] column = Volatile.Read(ref columnSlot);
+            if (ReferenceEquals(column, EmptyColumn))
+            {
+                var newColumn = (float[][])EmptyColumn.Clone();
+                column = Interlocked.CompareExchange(ref columnSlot, newColumn, EmptyColumn);
+                if (ReferenceEquals(column, EmptyColumn))
+                    column = newColumn;
+            }
+
+            ref float[] cellSlot = ref column[k];
+            float[] emptyCell = EmptyColumn[0];
+            float[] cell = Volatile.Read(ref cellSlot);
+            if (!ReferenceEquals(cell, emptyCell))
+                return cell;
+
+            var newCell = new float[emptyCell.Length];
+            cell = Interlocked.CompareExchange(ref cellSlot, newCell, emptyCell);
+            return ReferenceEquals(cell, emptyCell) ? newCell : cell;
+        }
+
+        internal static void ClearTransientRow(float[][][] row)
+        {
+            if (EmptyColumn != null)
+            {
+                Array.Fill(row, EmptyColumn);
+                return;
+            }
+
+            for (int j = 1; j <= Program.NJJ + 1; j++)
+                for (int k = 1; k <= Program.NKK_Transient; k++)
+                    Array.Clear(row[j][k]);
+        }
+
         /// <summary>
         ///Define the vertical grid heights and the vertical stretching
         ///Define the transient arrays
@@ -80,11 +140,16 @@ namespace GRAL_2001
             }
             Program.NKK_Transient = Math.Min(Program.NKK_Transient, Program.VerticalCellMaxBound - 2);
 
-            Program.Conz4d = Program.CreateArray<float[][][]>(Program.NII + 2, () => Program.CreateArray<float[][]>(Program.NJJ + 2, () =>
-                Program.CreateArray<float[]>(Program.NKK_Transient + 2, () => new float[Program.SourceGroups.Count + 1])));
+            if (Program.DenseColumnCouplingMode == Program.DenseColumnCouplingModeKind.SynchronizedInstantaneous)
+            {
+                // Empty cells share zeros until a concentration is stored. The
+                // full grid remains addressable with its original boundaries.
+                EmptyColumn = new float[Program.NKK_Transient + 2][];
+                Array.Fill(EmptyColumn, new float[Program.SourceGroups.Count + 1]);
+            }
+            Program.Conz4d = CreateTransientGrid();
             Console.Write(".");
-            Program.Conz5d = Program.CreateArray<float[][][]>(Program.NII + 2, () => Program.CreateArray<float[][]>(Program.NJJ + 2, () =>
-                Program.CreateArray<float[]>(Program.NKK_Transient + 2, () => new float[Program.SourceGroups.Count + 1])));
+            Program.Conz5d = CreateTransientGrid();
             Console.Write(".");
 
             if (File.Exists("GRAL_Vert_Conc.txt"))
